@@ -1,0 +1,18 @@
+{
+  "sprite_palettes": [
+    ["1A", "30", "27"],
+    ["16", "30", "27"],
+    ["0F", "00", "10"],
+    ["07", "27", "38"]
+  ],
+  "sprites": {
+    "weapon": {
+      "image": "weapon.png",
+      "frame": [48, 64],
+      "palettes": [2, 3],
+      "first_tile": "00",
+      "max_tiles": 96,
+      "max_sprites": 46
+    }
+  }
+}

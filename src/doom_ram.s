@@ -12,6 +12,17 @@
 .include "tiles.inc"
 .include "map.inc"
 
+; -D ART=1 builds the art edition instead: the same game run from cartridge
+; ROM (src/art_cart.s), with PNG art and an animated weapon. Without it the
+; output is the RAM payload.
+.ifdef ART
+.include "art.inc"
+.export start
+WEAPONX   = 104                 ; weapon frame position: centred, on the HUD
+WEAPONY   = 159
+ENEMYOAM  = 46 * 4              ; weapon sprites first (in front), then enemies
+.endif
+
 PPUCTRL   = $2000
 PPUMASK   = $2001
 PPUSTATUS = $2002
@@ -90,6 +101,16 @@ pcel:    .res 1         ; player's cell
 cand:    .res 1         ; cell an enemy wants to enter
 mask:    .res 1         ; axis being tried: $0F = x, $F0 = y
 pattr:   .res 1         ; sprite palette for meta
+.ifdef ART
+moving:  .res 1         ; Up/Down held: the weapon bobs
+wstep:   .res 1         ; step in wseq, 0 = idle
+wtick:   .res 1         ; frames left in this step
+wbob:    .res 1         ; bob phase, 1/4 steps
+wkey:    .res 1         ; pose now in OAM: $80 | bob * 8 | frame
+wx:      .res 1
+wy:      .res 1
+wptr:    .res 2
+.endif
 
 COPYLEN = copyend - map
 
@@ -164,6 +185,9 @@ sweep:
         dec ang
 :       tya
         and #$0C
+.ifdef ART
+        sta moving
+.endif
         beq @nomove
         cmp #8                  ; C = 1: Up (wins if both)
         lda ang
@@ -198,6 +222,12 @@ sweep:
         sta $400F               ; gunshot (length index = ammo/8, never 0)
         dec ammo
         inc flash
+.ifdef ART
+        lda #1                  ; play the firing animation from the top
+        sta wstep
+        lda wticks+1
+        sta wtick
+.endif
         ldx target              ; hitscan: whatever the centre ray met first
         bmi @nos
         dec ehp,x
@@ -322,6 +352,9 @@ frame:  lda col
         lda tmp
         ora joy
         sta joy
+.ifdef ART
+        jsr weapon
+.endif
         ldx cbase               ; attribute byte for these 4 columns:
         ldy colt+2,x            ; palette of columns 2-3 (bits 2-3, 6-7)
         lda kpal,y
@@ -433,6 +466,9 @@ frame:  lda col
 ; -------------------------------------------------------------------------
 ; Sprites: weapon (+muzzle flash) and enemy metasprites into the OAM buffer
 sprites:
+.ifdef ART
+        ldy #ENEMYOAM           ; (the weapon is drawn by `weapon`)
+.else
         lda #199-24             ; (its tiles are rows 3-5 of sprtiles)
         sta tmp3
         lda #120
@@ -446,7 +482,9 @@ sprites:
         dex                     ; hide the flash row
         stx OAM+16
         stx OAM+20
-@en:    ldx #NENEMY-1
+@en:
+.endif
+        ldx #NENEMY-1
 @e:     stx esav
         lda emin,x
         bmi @hide
@@ -602,7 +640,13 @@ cast:
 
 ; calch: A = t -> A = s = 27 - h4, where h4 = wall half-height in half
 ; tiles = 1 + min(24, 224/t), 2..25 (t <= 181 in a 16x16 map). Keeps Y.
-calch:  sta tmp
+calch:
+.ifdef ART
+        tax
+        lda calctab,x
+        rts
+.else
+        sta tmp
         lda #224
         ldx #26
 @d:     sec
@@ -613,6 +657,88 @@ calch:  sta tmp
         bne @d
 @e:     txa
         rts
+.endif
+
+.ifdef ART
+; weapon: once per frame, step the animation and bob; rebuild the weapon's
+; OAM entries only when the pose changed.
+weapon: ldx wstep
+        beq @bob
+        dec wtick
+        bne @bob
+        inx
+        lda wticks,x
+        bne :+
+        tax                     ; end of the sequence: idle
+:       stx wstep
+        sta wtick
+@bob:   lda moving
+        beq :+                  ; standing still: back to the centre
+        inc wbob
+        lda wbob
+:       sta wbob
+        asl                     ; phase / 4 in bits 3-5
+        and #$38
+        ora wseq,x
+        ora #$80
+        cmp wkey
+        beq @r
+        sta wkey
+        and #7
+        tax
+        lda weapon_lo,x
+        sta wptr
+        lda weapon_hi,x
+        sta wptr+1
+        lda wkey
+        lsr
+        lsr
+        lsr
+        and #7
+        tax
+        clc
+        lda bobx,x
+        adc #WEAPONX
+        sta wx
+        clc
+        lda boby,x
+        adc #WEAPONY
+        sta wy
+        ldx #0
+        ldy #0
+@s:     lda (wptr),y
+        cmp #$FF
+        beq @hide
+        clc
+        adc wy
+        sta OAM,x
+        iny
+        lda (wptr),y
+        sta OAM+1,x
+        iny
+        lda (wptr),y
+        sta OAM+2,x
+        iny
+        lda (wptr),y
+        clc
+        adc wx
+        sta OAM+3,x
+        iny
+        inx
+        inx
+        inx
+        inx
+        bne @s
+@hide:  cpx #ENEMYOAM           ; A = $FF: park the unused entries
+        beq @r
+        sta OAM,x
+        inx
+        inx
+        inx
+        inx
+        bne @hide
+@r:     rts
+.endif
 
 ; rcell: A = cell id -> C = 1 if solid. Then N = 0: door or exit, Y = its kind
 ; (0..NDOORS-1 door, NDOORS exit); N = 1: wall. Clobbers A, X, Y.
@@ -744,12 +870,39 @@ qsin:   QSIN_BYTES
 ; unused sprite palettes 1-3 ($3F14-$3F1F; their $3F14/18/1C slots mirror
 ; the unused $3F04/08/0C). capt's second byte is msg's first ($24).
 capt:   .byte T_CAPT            ; [half-tile cap, none = T_CEIL = T_BLANK]
+
+.ifndef ART
 palette:                        ; palette+31 -> $3F00 ... palette+0 -> $3F1F
 msg:    .byte T_BLANK, T_BLANK, T_BLANK, T_BLANK
         .byte T_D, T_E, T_A, T_D
         .byte T_W, T_I, T_N, T_BLANK
         .byte PAL_SPR3, PAL_SPR2, PAL_SPR1, PAL_BG0     ; $3F13..$3F10
+.else
+msg:    .byte T_BLANK, T_BLANK, T_BLANK, T_BLANK
+        .byte T_D, T_E, T_A, T_D
+        .byte T_W, T_I, T_N, T_BLANK
+palette:
+        SPRITE_PALETTES
+.endif
         .byte PAL_P3C3, PAL_P3C2, PAL_P3C1, PAL_BG0     ; $3F0F..$3F0C
         .byte PAL_P2C3, PAL_P2C2, PAL_P2C1, PAL_BG0
         .byte PAL_P1C3, PAL_P1C2, PAL_P1C1, PAL_BG0
         .byte PAL_P0C3, PAL_P0C2, PAL_P0C1, PAL_BG0     ; $3F03..$3F00
+
+.ifdef ART
+; Firing animation: weapon.png frame and how many frames to show it.
+wseq:   .byte 0, 1, 2, 3, 4, 3, 0
+wticks: .byte 0, 3, 3, 4, 7, 3, 0       ; step 0 = idle, final 0 = end
+bobx:   .byte 0, 1, 2, 1, 0, <-1, <-2, <-1
+boby:   .byte 0, <-1, <-2, <-1, 0, <-1, <-2, <-1
+calctab:                        ; calch by table: 26 - min(24, 224 / t)
+        .byte 2
+        .repeat 255, I
+        .if 224 / (I + 1) > 24
+        .byte 2
+        .else
+        .byte 26 - 224 / (I + 1)
+        .endif
+        .endrepeat
+        WEAPON_DATA
+.endif

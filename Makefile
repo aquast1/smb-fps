@@ -9,7 +9,7 @@ MAXRAM := 1280
 # Your own Super Mario Bros. (World, NROM) ROM, used read-only by `make preview`
 SMB_ROM ?= $(HOME)/.local/share/smb-doom/smb.nes
 
-all: $(B)/smb-doom.nes
+all: $(B)/smb-doom.nes $(B)/hangar-breach.nes
 
 $(B)/map.inc: src/hangar.map tools/gen_map.py
 	@mkdir -p $(B)
@@ -36,8 +36,22 @@ $(B)/loader.o: src/loader.s $(B)/doom_ram.bin $(B)/chr.bin
 $(B)/smb-doom.nes: $(B)/loader.o ld/nes_test.cfg
 	$(LD65) -C ld/nes_test.cfg -o $@ $<
 
+# Art edition: same source, runs from PRG-ROM with the PNG art in art/
+$(B)/art.chr: tools/png2chr.py tools/verify.py art/art.json $(wildcard art/*.png) $(B)/chr.bin
+	$(PY) tools/png2chr.py art/art.json $(B)/chr.bin $@ $(B)/art.inc
+
+$(B)/art_game.o: src/doom_ram.s src/tiles.inc $(B)/map.inc $(B)/art.chr
+	$(CA65) -g -D ART=1 -I src -I $(B) -l $(B)/art_game.lst -o $@ src/doom_ram.s
+
+$(B)/art_cart.o: src/art_cart.s $(B)/art.chr
+	$(CA65) --bin-include-dir $(B) -o $@ src/art_cart.s
+
+$(B)/hangar-breach.nes: $(B)/art_game.o $(B)/art_cart.o ld/art.cfg
+	$(LD65) -C ld/art.cfg -m $(B)/art.map -Ln $(B)/art.lbl -o $@ $(B)/art_game.o $(B)/art_cart.o
+
 test: all
 	$(PY) tools/verify.py
+	$(PY) tools/verify_art.py
 
 # Render the payload with SMB's real CHR-ROM: build/smb_shot_*.png and
 # build/smb_preview.mp4 (nothing from the ROM is written outside build/)
@@ -47,7 +61,10 @@ preview: all
 run: all
 	flatpak run ca._0ldsk00l.Nestopia $(B)/smb-doom.nes
 
+run-art: all
+	flatpak run ca._0ldsk00l.Nestopia $(B)/hangar-breach.nes
+
 clean:
 	rm -rf $(B)
 
-.PHONY: all test preview run clean
+.PHONY: all test preview run run-art clean

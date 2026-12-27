@@ -14,8 +14,8 @@ music.
 ## Build, test, play
 
 ```sh
-make            # build/doom_ram.bin, build/chr.bin, build/smb-doom.nes
-make test       # build + tools/verify.py
+make            # build/smb-doom.nes (RAM edition), build/hangar-breach.nes (art edition)
+make test       # build + tools/verify.py + tools/verify_art.py
 make preview    # render with SMB's real CHR: build/smb_shot_*.png + build/smb_preview.mp4
 flatpak run ca._0ldsk00l.Nestopia build/smb-doom.nes   # or: make run
 ```
@@ -38,6 +38,26 @@ shoot the Koopa waiting behind it twice and walk into the hangar) and writes, al
   `smb_shot_enemy.png`, `smb_shot_fire.png` (muzzle flash), 512×480
 - `smb_preview.mp4`: the whole demo, 60 fps, 512×480 nearest neighbour,
   H.264 `yuv420p`
+
+### Art edition (`build/hangar-breach.nes`)
+
+`make` also builds a second cartridge from the same source (`-D ART=1`). It
+runs from PRG-ROM, so the 1,280-byte limit does not apply, and it has its own
+CHR: a pump shotgun with a firing animation (flash, recoil, pump) that bobs
+while you walk. The level, rules and raycaster are the same. `make run-art`
+starts it in Nestopia.
+
+Its art comes from PNG files. To change the weapon, edit `art/weapon.png` and
+run `make`:
+
+- The sheet is one row of 48×64 frames: idle, big flash, small flash, recoil,
+  pump back. The order and timing are in `wseq` / `wticks` in `src/doom_ram.s`.
+- `art/art.json` lists the sheets and the four sprite palettes (NES colours).
+- Each 8×8 tile can use three colours plus transparent, from one palette.
+  `tools/png2chr.py` picks the best palette per tile and the nearest colours,
+  and prints how many pixels it had to change.
+- The build stops if a frame needs too many tiles or sprites, or has more than
+  8 sprites side by side.
 
 ## Controls (controller 1)
 
@@ -189,6 +209,10 @@ palette.
 | `ld/doom_ram.cfg`, `ld/nes_test.cfg` | ld65 configs |
 | `tools/gen_map.py` | level → `build/map.inc` (packed map, doors, enemies, start, sine table) |
 | `tools/gen_chr.py` | original placeholder 8 KB CHR → `build/chr.bin`, at the SMB tile indices read from `tiles.inc` |
+| `src/art_cart.s`, `ld/art.cfg` | art edition: cartridge header, reset code, ld65 config |
+| `art/art.json`, `art/*.png` | art edition: palettes, sheet settings and sprite sheets |
+| `tools/png2chr.py` | PNG sheets → `build/art.chr` + `build/art.inc` (tiles, metasprites, palettes) |
+| `tools/verify_art.py` | art edition tests; writes `build/art_shot_*.png` |
 | `tools/verify.py` | size, header, static ROM-independence and emulated smoke test; writes `build/shot_*.png` |
 | `tools/preview_smb.py` | `make preview`: renders the payload with your SMB ROM's CHR → `build/smb_shot_*.png`, `build/smb_preview.mp4` |
 

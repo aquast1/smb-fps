@@ -90,18 +90,18 @@ def allowed_addr(a):
 
 
 # ---------------------------------------------------------------- build info
-def load_labels():
+def load_labels(name="doom_ram"):
     labels = {}
-    for line in open(os.path.join(B, "doom_ram.lbl")):
+    for line in open(os.path.join(B, name + ".lbl")):
         parts = line.split()
         if len(parts) == 3 and parts[0] == "al":
             labels[parts[2].lstrip(".")] = int(parts[1], 16)
     return labels
 
 
-def load_segments():
+def load_segments(name="doom_ram"):
     segs = {}
-    text = open(os.path.join(B, "doom_ram.map")).read()
+    text = open(os.path.join(B, name + ".map")).read()
     for m in re.finditer(r"^(\w+)\s+([0-9A-F]{6})\s+([0-9A-F]{6})\s+([0-9A-F]{6})", text, re.M):
         segs[m.group(1)] = (int(m.group(2), 16), int(m.group(3), 16))
     return segs
