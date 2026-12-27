@@ -36,7 +36,6 @@ T_FLOOR     = $AF           ; floor: SMB tile with one small dot
 T_WALL0     = $47           ; nearest: SMB brick
 T_WALL1     = $B4           ; SMB ground block
 T_WALL2     = $57           ; SMB used (riveted) block
-T_WALL3     = $57           ; farthest
 T_DOOR      = $68           ; SMB vertical pipe shaft
 T_EXIT      = $53           ; SMB ?-block (exit switch)
 T_CAPT      = $DD           ; top cap: upper half colour 3, lower half colour 2
@@ -46,7 +45,6 @@ T_CAPB      = $66           ; bottom cap: 6 rows colour 2, 2 rows colour 3
 KPAL_W0     = 0             ; near walls: warm brick
 KPAL_W1     = 1             ; mid: earthy brown (SMB ground colours)
 KPAL_W2     = 2             ; far: slate
-KPAL_W3     = 2
 KPAL_DOOR   = 3             ; doors: pipe green
 KPAL_EXIT   = 1             ; exit ?-block: SMB's own ?-block/ground colours
 

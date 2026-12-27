@@ -572,7 +572,7 @@ def main():
         check(nes.vram_writes > 900, f"{nes.vram_writes} writes to $2007 in 40 frames")
         known = {T[k] for k in T if k.startswith(("T_CEIL", "T_FLOOR", "T_WALL", "T_DOOR", "T_EXIT", "T_CAP"))}
         stray = sum(1 for v in view if v not in known)
-        walls = {T[k] for k in ("T_WALL0", "T_WALL1", "T_WALL2", "T_WALL3")}
+        walls = {T[k] for k in ("T_WALL0", "T_WALL1", "T_WALL2")}
         nwall = sum(1 for v in view if v in walls)
         check(stray == 0 and nwall >= 64, f"view rows 0-27 rendered from tiles.inc tiles ({nwall} wall tiles, {stray} stray)")
         cols_ok = all(view[x] == T["T_CEIL"] and view[27 * 32 + x] == T["T_FLOOR"] for x in range(32))
@@ -652,16 +652,17 @@ def main():
         vis = nes.ram[labels["emin"]], nes.ram[labels["emax"]]
         check(vis[0] != 0xFF and vis[0] <= 16 <= vis[1] + 1, f"enemy at cell ${enemy_cell:02X} seen in centre columns {vis[0]}-{vis[1]}")
         nes.run_frames(16)
-        oam_y = [nes.oam[24 + i * 4] for i in range(6)]
-        check(all(y < 0xEF for y in oam_y), f"enemy drawn as 6 OAM sprites (x {nes.oam[27]}, y {oam_y})")
+        oam_y = [nes.oam[72 + i * 4] for i in range(6)]    # enemy 0 is drawn last
+        check(all(y < 0xEF for y in oam_y), f"enemy drawn as 6 OAM sprites (x {nes.oam[75]}, y {oam_y})")
         screenshot(nes, chr_, os.path.join(B, "shot_enemy.png"))
         hp_before = nes.ram[labels["ehp"]]
         press(BTN_B, 10)
         check(nes.ram[labels["ehp"]] == hp_before - 1, f"hitscan damages the enemy (hp {hp_before} -> {nes.ram[labels['ehp']]})")
+        check(nes.oam[74] == 1, "a wounded enemy is drawn in sprite palette 1")
         press(BTN_B, 10)
         check(nes.ram[labels["ehp"]] == 0, "enemy dies on the second hit")
         nes.run_frames(16)
-        oam_y = [nes.oam[24 + i * 4] for i in range(6)]
+        oam_y = [nes.oam[72 + i * 4] for i in range(6)]    # enemy 0 is drawn last
         check(all(y >= 0xEF for y in oam_y), "dead enemy sprite is hidden")
         a_before = zp("ammo")
         press(BTN_B, 10)
@@ -695,6 +696,7 @@ def main():
               "A restarts with a fresh level")
 
         # Death
+        cell = nes.ram[e + 1]                   # (enemies move: read it now)
         nes.ram[labels["hp"]] = 3
         nes.ram[labels["pxh"]] = ((cell & 15) - 1) << 4 | 8
         nes.ram[labels["pyh"]] = (cell & 0xF0) | 8
@@ -703,6 +705,48 @@ def main():
         check(zp("state") == 1 and zp("hp") == 0, f"HP 0 -> dead (state {zp('state')})")
         dead = bytes(nes.vram[0x2380 + 15:0x2380 + 19])
         check(dead == bytes([0x0D, 0x0E, 0x0A, 0x0D]), "HUD shows DEAD")
+
+        # Enemy behaviour, each case on a freshly restarted level
+        def restart(px, py, ang=0):
+            nes.ram[labels["state"]] = 1
+            nes.run_frames(10, BTN_A)
+            nes.run_frames(24)
+            nes.ram[labels["pxh"]], nes.ram[labels["pyh"]] = px << 4 | 8, py << 4 | 8
+            nes.ram[labels["ang"]] = ang
+
+        solid = lambda c: open_map[c >> 4][c & 15] == "#"
+        open_map = [ln.strip() for ln in open(os.path.join(ROOT, "src", "hangar.map"))
+                    if set(ln.strip()) <= set("#.DXEP") and len(ln.strip()) == 16]
+        dist = lambda a, b: abs((a >> 4) - (b >> 4)) + abs((a & 15) - (b & 15))
+
+        restart(9, 5, 32)                       # same room, facing away
+        path = [nes.ram[e]]
+        for _ in range(400):
+            nes.run_frames(1)
+            if nes.ram[e] != path[-1]:
+                path.append(nes.ram[e])
+        check(len(path) > 2 and all(dist(a, b) == 1 for a, b in zip(path, path[1:])) and not any(map(solid, path)),
+              "an enemy walks to the player cell by cell, avoiding walls (" + " ".join(f"${c:02X}" for c in path) + ")")
+        check(dist(path[-1], 0x59) == 1 and zp("hp") < 99, f"it stops in the next cell and attacks from behind (hp {zp('hp')})")
+
+        restart(2, 3)                           # start bay, doors closed
+        nes.run_frames(600)
+        check(nes.ram[e] & 15 >= 8 and zp("hp") == 99, "closed doors keep enemies out")
+
+        restart(9, 5)                           # two enemies in line, higher index behind
+        nes.ram[e], nes.ram[e + 2] = 0x5B, 0x5D
+        nes.ram[labels["sweepc"]] = 0           # no enemy step for a while
+        nes.run_frames(16)
+        press(BTN_B, 10)
+        hps = nes.ram[labels["ehp"]], nes.ram[labels["ehp"] + 2]
+        check(hps == (1, 2), f"a shot hits the nearer of two enemies in line (hp {hps[0]}, {hps[1]})")
+
+        restart(9, 5)
+        nes.ram[labels["ehp"]] = 0
+        h0 = zp("hp")
+        nes.ram[e] = 0x5A
+        nes.run_frames(160)
+        check(nes.ram[e] == 0x5A and zp("hp") == h0, "a dead enemy neither moves nor attacks")
 
         print(f"        emulated {nes.frame} frames, {nes.cycles} CPU cycles")
         check(nes.bad_vram_writes == 0, f"all PPU writes land in VBlank (latest at cycle {nes.max_vbl_used} of {VBL_LEN})")

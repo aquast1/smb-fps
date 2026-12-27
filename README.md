@@ -1,7 +1,7 @@
 # smb-doom — "Hangar Breach"
 
 An original first-person raycaster for the NES. The whole game is a 6502 payload
-that runs entirely from internal RAM at `$0300–$07FF` (**1,279 / 1,280 bytes**).
+that runs entirely from internal RAM at `$0300–$07FF` (**1,277 / 1,280 bytes**).
 A tiny NROM test cartridge boots it standalone. Its tile indices point at real
 *Super Mario Bros.* CHR tiles (bricks, ground and used blocks, pipes, a ?-block,
 a Koopa Troopa, a mushroom, fireballs), so on top of SMB's CHR-ROM it looks like
@@ -30,8 +30,8 @@ to `PATH`) and `python3`; `make preview` also needs `ffmpeg`. `make` and
 `tools/preview_smb.py` reads only the 8 KB CHR-ROM of your own *Super Mario
 Bros.* (World, NROM) ROM into memory (`SMB_ROM=...`, default
 `~/.local/share/smb-doom/smb.nes`), runs the payload in the `verify.py`
-emulator, plays a scripted demo (look around, walk to the east door and open
-it, walk to the hangar Koopa and shoot it twice) and writes, all in `build/`
+emulator, plays a scripted demo (look around, walk to the east door, open it,
+shoot the Koopa waiting behind it twice and walk into the hangar) and writes, all in `build/`
 (gitignored, so no ROM bytes or SMB-rendered images enter git):
 
 - `smb_shot_start.png`, `smb_shot_door.png` (closed pipe door),
@@ -45,7 +45,7 @@ it, walk to the hangar Koopa and shoot it twice) and writes, all in `build/`
 |---|---|
 | Up / Down | move forward / back (wall collision with sliding) |
 | Left / Right | turn |
-| B | fire: muzzle flash, noise-channel gunshot, hitscan on the centre columns |
+| B | fire: muzzle flash, noise-channel gunshot, hitscan along the centre column (nearest enemy only) |
 | A | open the door ahead / press the exit switch; after winning or dying, A restarts |
 
 ## The level
@@ -73,7 +73,8 @@ X.....#........#   control room, one sentry; X = exit switch (west wall)
 
 - **Raycaster.** 32 one-tile columns. Each ray marches in 1/8-cell steps
   along `dir + plane·camX`, so the step count is the perpendicular distance and
-  needs no fisheye correction. Walls have four distance tiers, and y-facing
+  needs no fisheye correction. Map and enemy lookups happen once
+  per cell entered, not once per step. Walls have three distance tiers, and y-facing
   sides are one tier further. Doors and the exit switch have their own tiles.
   The ceiling is black and the floor dotted. The view is rows 0–27 of
   nametable 0.
@@ -87,7 +88,7 @@ X.....#........#   control room, one sentry; X = exit switch (west wall)
 - **Frame pacing.** No NMI (`$2000` bit 7 is never set). The payload polls
   `$2002` and waits for the start of a fresh VBlank. One sweep is the game
   logic plus 32 columns, streamed 4 columns per VBlank (8 frames, about 7.5 fps
-  on NTSC). Each VBlank writes the attribute column, then the HUD (2nd frame
+  on NTSC at best; the longest views take 12 frames, about 5 fps). Each VBlank writes the attribute column, then the HUD (2nd frame
   of a sweep) or OAM DMA (other frames), then the 4 tile columns. The latest
   PPU write measured in the test lands at cycle 2,104 of the 2,273-cycle
   VBlank.
@@ -95,8 +96,10 @@ X.....#........#   control room, one sentry; X = exit switch (west wall)
   cell records its column span and distance). Each is drawn as a 2×3 OAM
   metasprite centred on that span, and stands lower the nearer it is. Walls
   hide them automatically. Two hits kill one (dead or unseen enemies are
-  parked at Y `$EF`/`$F7`/`$FF`). An enemy seen within ~1.75 cells hits for
-  7 HP every 4th sweep.
+  parked at Y `$EF`/`$F7`/`$FF`), and a wounded one is drawn in sprite palette 1.
+  Live enemies walk one cell towards the player every 8th sweep (x first, then
+  y; walls and closed doors stop them). From the next cell they hit for 7 HP
+  every 4th sweep, whether or not the player is looking.
 - **HUD.** Row 28: `HP 99  AM 40` plus a status word (`DEAD` / `WIN`). A 2×2
   weapon sprite (SMB mushroom) sits above it, with a muzzle-flash row (two SMB
   fireball tiles) while firing.
@@ -110,7 +113,7 @@ X.....#........#   control room, one sentry; X = exit switch (west wall)
 |---|---|---|
 | Near wall (tier 0) | `$47` brick | 0: `$36` peach / `$16` red / `$0F` black |
 | Mid wall (tier 1) | `$B4` ground block | 1: `$36` / `$17` brown (SMB's ground colours) / `$0F` |
-| Far walls (tiers 2–3) | `$57` used (riveted) block | 2: `$10` grey / `$0C` slate / `$0F` |
+| Far walls (tier 2) | `$57` used (riveted) block | 2: `$10` grey / `$0C` slate / `$0F` |
 | Door | `$68` vertical pipe shaft | 3: `$29` / `$1A` pipe greens / `$0F` |
 | Exit switch | `$53` ?-block | 1 |
 | Wall caps | `$DD` top, `$66` bottom | the wall's |
@@ -128,30 +131,30 @@ byte is `$24` (written by the same loop that blanks rows 28–29).
 
 | Range | Use |
 |---|---|
-| `$0000–$009D` | zero page: level state (map bits, doors + exit cell, enemies, player; copied from the payload on (re)start), column buffers (half-tile height code, kind), temporaries |
+| `$0000–$00A0` | zero page: level state (map bits, doors + exit cell, enemies, player; copied from the payload on (re)start), column buffers (half-tile height code, kind), temporaries |
 | `$0100–$01FF` | stack (a few bytes deep) |
 | `$0200–$02FF` | OAM shadow (DMA via `$4014`) |
-| `$0300–$07FE` | payload: CODE `$0300–$076A`, data `$076B–$07FE` |
+| `$0300–$07FC` | payload: CODE `$0300–$0772`, data `$0773–$07FC` |
 
 At run time the payload touches only `$0000–$07FF`, `$2000–$2007`, `$4014`,
 `$4015`, `$400C–$400F` and `$4016`.
 
-## Byte budget (1,279 of 1,280; 1 free)
+## Byte budget (1,277 of 1,280; 3 free)
 
 | Part | Bytes |
 |---|---:|
 | Init: PPU/APU off, noise setup, clear zero page and OAM, copy level state, 32-byte palette, blank HUD rows + attribute table | 85 |
-| Game logic: input edges, turning, movement + collision (`try`), shooting/hitscan, door/exit use (`use`), enemy attacks, death/win/restart | 250 |
-| Ray setup per sweep (direction, camera plane) | 52 |
-| Frame loop: pad read, attribute byte + attribute column, VBlank wait, OAM DMA, HUD, column streaming with caps (`run`) | 269 |
-| Sprites: weapon + muzzle flash, enemy placement, 2×3 metasprite writer | 127 |
-| Raycaster: `cast`, door/exit lookup (`kind`), wall height (`calch`), map lookups | 237 |
-| Math: quarter-wave sine `dirvec`, 16-bit vector add/sub | 111 |
-| **Code total** | **1,131** |
+| Game logic: input edges, turning, movement + collision (`try`), shooting/hitscan, door/exit use (`use`), enemy walking and attacks, death/win/restart | 274 |
+| Ray setup per sweep (direction, camera plane) | 48 |
+| Frame loop: pad read, attribute byte + attribute column, VBlank wait, OAM DMA, HUD, column streaming with caps (`run`) | 266 |
+| Sprites: weapon + muzzle flash, enemy placement, 2×3 metasprite writer | 130 |
+| Raycaster: `cast`, wall height (`calch`), map/door/exit lookup (`rcell`) | 233 |
+| Math: quarter-wave sine `dirvec`, 16-bit vector add/sub | 103 |
+| **Code total** | **1,139** |
 | Level state: 32-byte packed map, 3 doors + exit cell, 3 enemy cells + HP, player start/HP/ammo | 49 |
-| Tables: bit masks 8, kind → tile 8, kind → attribute 8, caps 3, sprite tiles 12, HUD template 11, sine 17 | 67 |
+| Tables: kind → tile 7, kind → attribute 7, caps 3, sprite tiles 12, HUD template 11, sine 17 | 57 |
 | Palette: 4 background + 1 sprite palette; the status words fill the unused sprite palettes 1–3 | 32 |
-| **Data total** | **148** |
+| **Data total** | **138** |
 
 Phase 2A paid for the caps, the attribute writes and the 3 extra palettes by
 stepping rays with the shared `add2` routine, folding the exit into the door
@@ -163,8 +166,8 @@ The build fails if `doom_ram.bin` grows past 1,280 bytes. ld65 refuses to
 overflow the `RAM` area in `ld/doom_ram.cfg`, and the Makefile checks the size
 again.
 
-**Cut to fit:** a triangle-channel bassline (about 58 bytes), enemies that walk
-toward the player (about 100 bytes), and a separate weapon palette.
+**Cut to fit:** a triangle-channel bassline (about 58 bytes) and a separate weapon
+palette.
 
 ## Phase 2 hooks
 
@@ -194,14 +197,14 @@ toward the player (about 100 bytes), and a separate weapon palette.
 1. `doom_ram.bin` ≤ 1,280 bytes (prints the size and headroom).
 2. iNES header: `NES␚`, 1×16 KB PRG, 1×8 KB CHR, mapper 0, exactly 24,592 bytes.
    The PRG holds the payload verbatim and the CHR matches `build/chr.bin`.
-3. Static ROM independence. CODE (`$0300–$0777`, from the ld65 map) is
+3. Static ROM independence. CODE (from the ld65 map) is
    disassembled linearly. Every absolute operand must be internal RAM, a PPU
    register or an APU/pad register. Every JMP, JSR and branch must stay inside
    CODE.
 4. Emulated smoke test. A Python 6502 + PPU + controller model loads the
    payload at `$0300`, fills `$8000–$FFFF` with `$02` (KIL), and treats any
    access outside the allowed map, any PC outside CODE, and any VRAM write
-   outside VBlank while rendering as a failure. It runs ~1,070 frames and
+   outside VBlank while rendering as a failure. It runs ~2,400 frames and
    checks:
    - rendering: only `tiles.inc` view tiles, ceiling/floor rows, symmetric
      sub-tile caps, attribute rows 0–6 using several palettes, HUD attribute
@@ -213,6 +216,8 @@ toward the player (about 100 bytes), and a separate weapon palette.
    - A opening a door and walking through it
    - an enemy seen in the centre columns and drawn as 6 sprites, damaged and
      killed by hitscan, its sprite hidden once dead
-   - contact damage
+   - a shot hitting the nearer of two enemies in line
+   - enemies walking to the player, stopping at walls and closed doors, and
+     attacking from the next cell; dead ones doing neither
    - the exit switch giving `WIN`, A restarting a fresh level
    - HP 0 giving `DEAD`
