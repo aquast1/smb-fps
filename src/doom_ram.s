@@ -1,0 +1,759 @@
+; doom_ram.s - "Hangar Breach": a RAM-resident first-person raycaster.
+;
+; Assembled to a flat binary that runs from $0300-$07FF (<= 1,280 bytes).
+; Once started it touches only internal RAM ($0000-$07FF), the PPU
+; ($2000-$2007, $4014), the APU noise channel ($400C-$400F, $4015) and
+; controller 1 ($4016). NMI stays off; frames are paced by polling the
+; $2002 VBlank flag.
+;
+; One "sweep" = game logic, then 32 raycast columns streamed to nametable 0
+; four columns per VBlank (8 frames), then the sprite buffer is rebuilt.
+
+.include "tiles.inc"
+.include "map.inc"
+
+PPUCTRL   = $2000
+PPUMASK   = $2001
+PPUSTATUS = $2002
+OAMADDR   = $2003
+PPUSCROLL = $2005
+PPUADDR   = $2006
+PPUDATA   = $2007
+OAMDMA    = $4014
+JOY1      = $4016
+OAM       = $0200
+
+NENEMY = 3
+EHP0   = 2              ; shots to kill an enemy
+HP0    = 99
+AMMO0  = 40
+DMG    = 7              ; damage per enemy attack (every 4th sweep)
+REACH  = 14             ; enemies attack when seen closer than this (1/8 cells)
+
+; =========================================================================
+.segment "ZEROPAGE"
+; --- block copied from initdata on (re)start: order must match ---
+map:     .res 32        ; solid bits: byte = row + 16*(x>=8), bit7 = (x&7)==0
+doors:   .res NDOORS+1  ; closed door cells (yyyyxxxx), $FF once opened; exit
+epos:    .res NENEMY    ; enemy cells
+ehp:     .res NENEMY    ; 0 = dead
+pxl:     .res 1         ; player x, 4.12 fixed (high nibble of pxh = cell)
+pxh:     .res 1
+pyl:     .res 1
+pyh:     .res 1
+ang:     .res 1         ; low 6 bits: 0 = east, +1 = 5.6 deg clockwise
+hp:      .res 1
+ammo:    .res 1
+copyend:
+; --- cleared on (re)start ---
+state:   .res 1         ; 0 play, 1 dead, 2 won
+emin:    .res NENEMY    ; first column the enemy was seen in ($FF = unseen)
+emax:    .res NENEMY    ; last column it was seen in
+edist:   .res NENEMY    ; ray distance where first seen
+rxl:     .res 1         ; ray / probe position (same layout as pxl..pyh)
+rxh:     .res 1
+ryl:     .res 1
+ryh:     .res 1
+rdxl:    .res 1         ; ray step per t (1/8 cell along the view axis)
+rdxh:    .res 1
+rdyl:    .res 1
+rdyh:    .res 1
+raxl:    .res 1         ; ray direction accumulator, 16x scale
+raxh:    .res 1
+rayl:    .res 1
+rayh:    .res 1
+vxl:     .res 1         ; dirvec output / per-column plane increment
+vxh:     .res 1
+vyl:     .res 1
+vyh:     .res 1
+t:       .res 1         ; ray steps = perpendicular distance in 1/8 cells
+col:     .res 1         ; next column to cast
+cbase:   .res 1         ; first column of the pending 4
+colh:    .res 32        ; wall half-height (tiles) per column
+colt:    .res 32        ; wall tile per column
+seen:    .res 1         ; enemy already recorded in this column
+lastc:   .res 1         ; last open cell the ray checked for enemies
+tmp:     .res 1
+tmp3:    .res 1
+tmp4:    .res 1
+shcnt:   .res 1
+dang:    .res 1
+joy:     .res 1         ; buttons seen during this sweep (ORed per frame)
+joyprev: .res 1
+joynew:  .res 1
+flash:   .res 1
+sweepc:  .res 1
+cnt:     .res 1
+xsav:    .res 1
+ysav:    .res 1
+esav:    .res 1
+
+COPYLEN = copyend - map
+
+; =========================================================================
+.segment "CODE"
+start:
+        sei                     ; (2A03 has no decimal mode: no CLD needed)
+        ldx #$FF
+        txs
+        inx
+        stx PPUCTRL             ; NMI off
+        stx PPUMASK             ; rendering off (safe to write VRAM)
+        lda #$08
+        sta $4015               ; noise channel on; envelope decay 8 and
+        sta $400C               ; period 8 stay set, so a shot only has
+        sta $400E               ; to write $400F
+@clr:   lda #0
+        sta $00,x
+        lda #$FF
+        sta OAM,x               ; hide all sprites
+        inx
+        bne @clr
+        ldx #COPYLEN-1
+@cp:    lda initdata,x
+        sta map,x
+        dex
+        bpl @cp
+        bit PPUSTATUS
+        lda #$3F
+        sta PPUADDR
+        inx                     ; X = 0
+        stx PPUADDR
+        ldx #31
+@pal:   lda palette,x           ; $3F00-$3F1F, stored backwards
+        sta PPUDATA
+        dex
+        bpl @pal
+        lda #$23                ; X = $FF: 128 x T_BLANK at $2380-$23FF =
+        sta PPUADDR             ; rows 28-29 blank; the attribute table gets
+        lda #$80                ; $24 too (HUD row: palettes 0/1, which share
+        sta PPUADDR             ; colour 1); sweeps rewrite rows 0-27
+        lda #T_BLANK
+@nt:    sta PPUDATA
+        dex
+        bmi @nt
+
+; =========================================================================
+; Game logic, once per sweep
+sweep:
+        lda joy
+        ldx #0
+        stx joy
+        tay
+        eor joyprev
+        sty joyprev
+        and joyprev
+        sta joynew              ; newly pressed this sweep
+        lsr flash               ; muzzle flash lasts one sweep
+        lda state
+        beq @play
+        bit joynew              ; dead / won: A restarts
+        bmi start
+        jmp setup
+@play:  tya                     ; bits: A B Sel St U D L R
+        lsr
+        bcc :+
+        inc ang
+        inc ang
+:       lsr
+        bcc :+
+        dec ang
+        dec ang
+:       tya
+        and #$0C
+        beq @nomove
+        cmp #8                  ; C = 1: Up (wins if both)
+        lda ang
+        bcs :+
+        eor #32                 ; backwards = forwards at angle + 180 deg
+:       ldy #3                  ; step 1/4 cell per axis if 1/2 cell ahead is free
+        jsr dirvec
+        ldx #pxl
+        ldy #vxl
+        jsr try
+        ldx #pyl
+        ldy #vyl
+        jsr try
+@nomove:
+        bit joynew
+        bvc @nos                ; B: fire
+        lda ammo
+        beq @nos
+        sta $400F               ; gunshot (length index = ammo/8, never 0)
+        dec ammo
+        inc flash
+        ldx #NENEMY-1           ; hitscan: enemy spanning the centre columns
+@h:     lda emin,x
+        cmp #17
+        bcs @hn
+        lda emax,x
+        cmp #15
+        bcc @hn
+        dec ehp,x
+        bcs @nos
+@hn:    dex
+        bpl @h
+@nos:   bit joynew
+        bpl @ai                 ; A: use
+        jsr use
+@ai:    inc sweepc              ; every 4th sweep, enemies seen within
+        lda sweepc              ; REACH last sweep hit the player
+        and #3
+        bne setup
+        ldx #NENEMY-1
+@e:     lda emin,x
+        bmi @n
+        lda edist,x
+        cmp #REACH
+        bcs @n
+        lda hp
+        sbc #DMG-1              ; C = 0 here
+        bcs :+
+        lda #0
+:       sta hp
+        bne @n
+        lda #1
+        sta state
+@n:     dex
+        bpl @e
+
+; -------------------------------------------------------------------------
+; Ray setup: racc = 64*dir - 16*2*plane (16x scale), v = 2*plane per column
+setup:
+        lda ang
+        ldy #6
+        jsr dirvec
+        ldx #3
+@s1:    lda vxl,x
+        sta raxl,x
+        dex
+        bpl @s1
+        lda ang
+        clc
+        adc #16
+        ldy #5                  ; 16 * v (v = 2 * plane)
+        jsr dirvec
+        ldx #raxl
+        ldy #vxl
+        jsr sub2
+        lda dang                ; = ang + 16
+        ldy #1
+        jsr dirvec
+        lda #$FF
+        ldx #NENEMY-1
+@s3:    sta emin,x
+        dex
+        bpl @s3
+        inx
+        stx col
+
+; -------------------------------------------------------------------------
+; Per frame: cast 4 columns, read the pad, wait for VBlank, write them
+frame:  lda col
+        sta cbase
+@cast:  jsr cast
+        lda col
+        and #3
+        bne @cast
+        lda #1
+        sta JOY1
+        sta tmp                 ; ring counter: the 1 falls out after 8 reads
+        lsr
+        sta JOY1
+@j:     lda JOY1
+        lsr
+        rol tmp
+        bcc @j
+        lda tmp
+        ora joy
+        sta joy
+        ldx cbase               ; attribute byte for these 4 columns:
+        ldy colt+2,x            ; palette of columns 2-3 (bits 2-3, 6-7)
+        lda kpal,y
+        asl
+        asl
+        ldy colt,x              ; | palette of columns 0-1 (bits 0-1, 4-5)
+        ora kpal,y
+        tay
+        bit PPUSTATUS           ; wait for the start of a fresh VBlank
+@w:     bit PPUSTATUS
+        bpl @w
+        txa                     ; --- VBlank. Attribute column: $23C0 +
+        lsr                     ; cbase/4 + 8*row, rows 0-6 (C = 0 here)
+        lsr
+        ora #$C0
+@a:     ldx #$23
+        stx PPUADDR
+        sta PPUADDR
+        sty PPUDATA
+        adc #8
+        cmp #$F8
+        bcc @a
+        lda col                 ; HUD on the 2nd frame of a sweep:
+        cmp #8                  ; row 28 from column 2, template tiles or
+        bne @dma                ; $80|zp = 2-digit number, then status word
+        lda #$23
+        sta PPUADDR
+        lda #$82
+        sta PPUADDR
+        ldy #0
+@hl:    lda hudtmpl,y
+        bpl @hc
+        and #$7F
+        tax
+        lda 0,x
+        ldx #0
+@ht:    cmp #10
+        bcc @ho
+        sbc #10
+        inx
+        bne @ht
+@ho:    pha
+        txa
+.if T_DIGIT0
+        clc
+        adc #T_DIGIT0
+.endif
+        sta PPUDATA
+        pla
+.if T_DIGIT0
+        clc
+        adc #T_DIGIT0
+.endif
+@hc:    sta PPUDATA
+        iny
+        cpy #HUDLEN
+        bne @hl
+        lda state
+        asl
+        asl
+        tax
+        ldy #4
+@hm:    lda msg,x
+        sta PPUDATA
+        inx
+        dey
+        bne @hm
+        beq @cols               ; (no OAM DMA on the HUD frame)
+@dma:   lda #>OAM               ; sprites (OAMADDR is 0 after rendering)
+        sta OAMDMA
+@cols:  lda #CTRL_INC32         ; --- 4 wall columns, top to bottom
+        sta PPUCTRL
+        ldx cbase
+@k:     lda #$20
+        sta PPUADDR
+        stx PPUADDR
+        lda colh,x              ; s = 27 - h4: s/2 = ceiling rows,
+        lsr                     ; C = 1 if the height is whole tiles
+        sta tmp
+        tay
+        lda #0
+        rol
+        sta tmp3                ; 0 = half-tile caps, 1 = none
+        lda #T_CEIL
+        jsr run
+        ldy tmp3                ; top cap (or one more ceiling tile)
+        lda capt,y
+        sta PPUDATA
+        ldy colt,x
+        lda ktile,y
+        pha
+        lda #14                 ; C = 0: wall = 2 * (13 - ceiling rows)
+        sbc tmp
+        asl
+        tay
+        pla
+        jsr run
+        ldy tmp3                ; bottom cap (or one more floor tile)
+        lda capb,y
+        sta PPUDATA
+        ldy tmp
+        lda #T_FLOOR
+        jsr run
+        inx
+        cpx col
+        bne @k
+        lda #0
+        sta PPUSCROLL
+        sta PPUSCROLL
+        lda #CTRL_BASE
+        sta PPUCTRL
+        lda #$1E
+        sta PPUMASK
+        lda col
+        cmp #32
+        beq sprites
+        jmp frame
+
+; -------------------------------------------------------------------------
+; Sprites: weapon (+muzzle flash) and enemy metasprites into the OAM buffer
+sprites:
+        lda #199
+        sta tmp3
+        lda #120
+        sta tmp4
+        ldx #11                 ; weapon tiles: sprtiles[6..11]
+        ldy #0
+        jsr meta
+        lda flash
+        bne @en
+        lda #$FF                ; hide the flash row
+        sta OAM+16
+        sta OAM+20
+@en:    ldx #0
+@e:     stx esav
+        lda emin,x
+        bmi @hide
+        sec
+        adc emax,x
+        asl
+        asl
+        sbc #7                  ; C = 0: centre column * 8 - 8
+        bcs :+
+        lda #0
+:       sta tmp4
+        lda edist,x
+        jsr calch
+        asl
+        eor #$FF                ; 142 - 2s = 88 + 2 * h4:
+        adc #143                ; nearer enemies stand lower (C = 1 after)
+        bcs @show
+@hide:  lda #$EF                ; rows at $EF/$F7/$FF: all off screen
+@show:  sta tmp3
+        ldx #5
+        jsr meta
+@nx:    ldx esav
+        inx
+        cpx #NENEMY
+        bne @e
+        jmp sweep
+
+; meta: 2x3 metasprite at (tmp4, tmp3), tiles sprtiles[X-5..X] -> OAM[Y]
+meta:   lda #5
+        sta cnt
+@t:     lda cnt
+        and #$FE
+        asl
+        asl
+        adc tmp3
+        sta OAM,y
+        lda sprtiles,x
+        sta OAM+1,y
+        lda #0
+        sta OAM+2,y
+        lda cnt
+        and #1
+        asl
+        asl
+        asl
+        adc tmp4
+        sta OAM+3,y
+        iny
+        iny
+        iny
+        iny
+        dex
+        dec cnt
+        bpl @t
+        rts
+
+run:    sta PPUDATA             ; Y >= 1
+        dey
+        bne run
+        rts
+
+; -------------------------------------------------------------------------
+; cast: march one ray in 1/8-cell steps along (dir + plane*camX). The step
+; count t is the perpendicular distance, so there is no fisheye correction.
+cast:
+        ldx #3
+@c1:    lda raxl,x
+        sta rdxl,x
+        lda pxl,x
+        sta rxl,x
+        dex
+        bpl @c1
+        ldy #4                  ; ray step = racc / 16 (arithmetic shift)
+@sh:    ldx #2
+@sx:    lda rdxh,x
+        cmp #$80
+        ror rdxh,x
+        ror rdxl,x
+        dex
+        dex
+        bpl @sx
+        dey
+        bne @sh
+        ldx #raxl
+        ldy #vxl
+        jsr add2
+        lda #0
+        sta t
+        sta seen
+        sta lastc
+@st:    inc t
+        ldx #rxl
+        ldy #rdxl
+        jsr add2
+        jsr rcell
+        bne @hit
+        lda seen                ; open cell: is a live enemy standing here?
+        bne @st
+        jsr rcid
+        cmp lastc
+        beq @st
+        sta lastc
+        ldx #NENEMY-1
+@el:    cmp epos,x
+        bne @en
+        ldy ehp,x
+        beq @en
+        inc seen
+        lda col
+        sta emax,x
+        ldy emin,x
+        iny
+        bne @st
+        sta emin,x
+        lda t
+        sta edist,x
+@en:    dex
+        bpl @el
+        bmi @st
+@hit:   jsr rcid
+        jsr kind                ; door / exit: kind = Y (0..NDOORS)
+        bpl @tile
+        ldx #rxl                ; undo the x step: still inside the wall
+        ldy #rdxl               ; means a y-facing side -> one shade darker
+        jsr sub1
+        jsr rcell
+        cmp #1                  ; C = 1 if still solid
+        lda t
+        and #$F0
+        adc #$0F                ; shade = (t + side*16) / 16, max 3
+        ror
+        lsr
+        lsr
+        lsr
+        cmp #3
+        bcc :+
+        lda #3
+:       ora #4                  ; walls: kind 4..7
+        tay
+@tile:  lda t
+        jsr calch
+        ldx col
+        sta colh,x
+        sty colt,x
+        inc col
+        rts
+
+; kind: A = cell -> Y = 0..NDOORS-1 door, NDOORS exit, N = 0; else N = 1
+kind:   ldy #NDOORS
+@d:     cmp doors,y
+        beq @f
+        dey
+        bpl @d
+@f:     rts
+
+; calch: A = t -> A = s = 27 - h4, where h4 = wall half-height in half
+; tiles = 1 + min(24, 224/t), 2..25 (t <= 181 in a 16x16 map). Keeps Y.
+calch:  sta tmp
+        lda #224
+        ldx #26
+@d:     sec
+        sbc tmp
+        bcc @e
+        dex
+        cpx #2
+        bne @d
+@e:     txa
+        rts
+
+; phit: copy the player's cell position to the probe, then rcell
+phit:   lda pxh
+        sta rxh
+        lda pyh
+        sta ryh
+; rcell: map bit at (rxh, ryh) -> Y = byte, X = bit, A/Z = solid
+rcell:  lda rxh
+        asl                     ; C = x >= 8
+        lda ryh
+        ror
+        lsr
+        lsr
+        lsr
+        tay                     ; row + 16 * (x >= 8)
+        lda rxh
+        lsr
+        lsr
+        lsr
+        lsr
+        and #7
+        tax
+        lda map,y
+        and bits,x
+        rts
+
+; rcid: A = cell id (yyyyxxxx) of (rxh, ryh); keeps X and Y
+rcid:   lda rxh
+        lsr
+        lsr
+        lsr
+        lsr
+        sta tmp3
+        lda ryh
+        and #$F0
+        ora tmp3
+        rts
+
+; dirvec: A = angle, Y = shift (1..6) -> vx = cos<<Y, vy = sin<<Y (16-bit)
+dirvec: sty shcnt
+        sta dang
+        ldx #2
+        jsr sinc
+        lda dang
+        clc
+        adc #16
+        ldx #0
+sinc:   and #63                 ; quarter-wave sine lookup, 127 = 1.0
+        sta tmp
+        and #31
+        cmp #16
+        bcc :+
+        eor #$1F
+        adc #0                  ; 32 - (a & 31)
+:       tay
+        lda qsin,y
+        ldy tmp
+        cpy #32
+        bcc :+
+        eor #$FF
+        adc #0                  ; negate (C = 1)
+:       sta vxl,x
+        ldy #0
+        cmp #$80
+        bcc :+
+        dey
+:       sty vxh,x
+        ldy shcnt
+@l:     asl vxl,x
+        rol vxh,x
+        dey
+        bne @l
+        rts
+
+; add2 / sub2: 16-bit vector at zp Y added to / subtracted from zp X
+add2:   jsr add1
+        inx
+        inx
+        iny
+        iny
+add1:   clc
+        lda 0,x
+        adc a:0,y
+        sta 0,x
+        lda 1,x
+        adc a:1,y
+        sta 1,x
+        rts
+sub2:   jsr sub1
+        inx
+        inx
+        iny
+        iny
+sub1:   sec
+        lda 0,x
+        sbc a:0,y
+        sta 0,x
+        lda 1,x
+        sbc a:1,y
+        sta 1,x
+        rts
+
+; try: coord X += 2*v (probe); keep +v if that cell is open, else undo
+try:    jsr add1
+        jsr add1
+        stx xsav
+        sty ysav
+        jsr phit
+        ldx xsav
+        ldy ysav
+        cmp #0
+        beq @one
+        jsr sub1                ; blocked: back out both steps
+@one:   jmp sub1                ; free: keep one step
+
+; use: probe 1/2, 1, 3/2 cells ahead for a door (open it) or the exit (win)
+use:    jsr phit
+        lda ang
+        ldy #4
+        jsr dirvec
+        lda #3
+        sta cnt
+@p:     ldx #rxl
+        ldy #vxl
+        jsr add2
+        jsr rcid
+        jsr kind
+        bmi @plain
+        cpy #NDOORS
+        bne @op
+        lda #2
+        sta state
+        rts
+@op:    lda #$FF
+        sta doors,y
+        jsr rcell
+        lda map,y               ; the door bit is set: clear it
+        eor bits,x
+        sta map,y
+        rts
+@plain: jsr rcell
+        bne @r
+        dec cnt
+        bne @p
+@r:     rts
+
+; =========================================================================
+.segment "RODATA"
+initdata:
+        MAP_BYTES
+        DOOR_BYTES
+        .byte EXITCELL          ; doors[NDOORS] = exit switch
+        ENEMY_BYTES
+        .byte EHP0, EHP0, EHP0
+        .byte 0, PSTART_X, 0, PSTART_Y, 0, HP0, AMMO0
+bits:   .byte $80, $40, $20, $10, $08, $04, $02, $01
+; per column kind: 0..NDOORS-1 door, NDOORS exit, 4..7 wall shade
+ktile:  .repeat NDOORS
+        .byte T_DOOR
+        .endrepeat
+        .byte T_EXIT, T_WALL0, T_WALL1, T_WALL2, T_WALL3
+kpal:   .repeat NDOORS          ; attribute bits for a 2-column pair
+        .byte KPAL_DOOR * $11
+        .endrepeat
+        .byte KPAL_EXIT * $11, KPAL_W0 * $11, KPAL_W1 * $11
+        .byte KPAL_W2 * $11, KPAL_W3 * $11
+capb:   .byte T_CAPB, T_FLOOR   ; [half-tile caps, none]
+sprtiles:
+        .byte S_EN0, S_EN1, S_EN2, S_EN3, S_EN4, S_EN5
+        .byte S_FLASH0, S_FLASH1, S_GUN0, S_GUN1, S_GUN2, S_GUN3
+hudtmpl:
+        .byte T_H, T_P, T_BLANK, $80|hp, T_BLANK, T_BLANK
+        .byte T_A, T_M, T_BLANK, $80|ammo, T_BLANK
+HUDLEN = * - hudtmpl
+qsin:   QSIN_BYTES
+; Palette, written backwards to $3F00-$3F1F. The status words sit in the
+; unused sprite palettes 1-3 ($3F14-$3F1F; their $3F14/18/1C slots mirror
+; the unused $3F04/08/0C). capt's second byte is msg's first ($24).
+capt:   .byte T_CAPT            ; [half-tile cap, none = T_CEIL = T_BLANK]
+palette:                        ; palette+31 -> $3F00 ... palette+0 -> $3F1F
+msg:    .byte T_BLANK, T_BLANK, T_BLANK, T_BLANK
+        .byte T_D, T_E, T_A, T_D
+        .byte T_W, T_I, T_N, T_BLANK
+        .byte PAL_SPR3, PAL_SPR2, PAL_SPR1, PAL_BG0     ; $3F13..$3F10
+        .byte PAL_P3C3, PAL_P3C2, PAL_P3C1, PAL_BG0     ; $3F0F..$3F0C
+        .byte PAL_P2C3, PAL_P2C2, PAL_P2C1, PAL_BG0
+        .byte PAL_P1C3, PAL_P1C2, PAL_P1C1, PAL_BG0
+        .byte PAL_P0C3, PAL_P0C2, PAL_P0C1, PAL_BG0     ; $3F03..$3F00

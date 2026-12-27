@@ -1,0 +1,21 @@
+; "Hangar Breach" level 1 - original 16x16 layout.
+; # wall   . floor   D door (A opens)   X exit switch (A activates)
+; P player start (facing east)   E enemy (exactly 3)
+; Rooms: start bay with pillars (NW), east hangar with column rows (NE),
+; service corridor, twisting coolant ducts, control room with exit (S).
+################
+#......#.......#
+#.#..#.#.#.#.#.#
+#.P....D.......#
+#.#..#.#.#.#.#.#
+#......#.....E.#
+###D############
+#..............#
+#.############.#
+#.#....#.....#.#
+#.#.##.#.###.#.#
+#...#..E.#.....#
+###########D####
+X.....#........#
+#.......E......#
+################
