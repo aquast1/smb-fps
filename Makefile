@@ -37,10 +37,13 @@ $(B)/smb-doom.nes: $(B)/loader.o ld/nes_test.cfg
 	$(LD65) -C ld/nes_test.cfg -o $@ $<
 
 # Art edition: same source, runs from PRG-ROM with the PNG art in art/
-$(B)/art.chr: tools/png2chr.py tools/verify.py art/art.json $(wildcard art/*.png) $(B)/chr.bin
-	$(PY) tools/png2chr.py art/art.json $(B)/chr.bin $@ $(B)/art.inc
+$(B)/walls.chr: tools/gen_walls.py $(B)/chr.bin
+	$(PY) tools/gen_walls.py $(B)/chr.bin $@ $(B)/walls.inc
 
-$(B)/art_game.o: src/doom_ram.s src/tiles.inc $(B)/map.inc $(B)/art.chr
+$(B)/art.chr: tools/png2chr.py tools/verify.py art/art.json $(wildcard art/*.png) $(B)/walls.chr
+	$(PY) tools/png2chr.py art/art.json $(B)/walls.chr $@ $(B)/art.inc
+
+$(B)/art_game.o: src/doom_ram.s src/art_render.s src/tiles.inc $(B)/map.inc $(B)/art.chr
 	$(CA65) -g -D ART=1 -I src -I $(B) -l $(B)/art_game.lst -o $@ src/doom_ram.s
 
 $(B)/art_cart.o: src/art_cart.s $(B)/art.chr

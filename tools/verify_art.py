@@ -2,14 +2,15 @@
 """Verification for the art edition cartridge (build/hangar-breach.nes).
 
 Boots the cartridge from its reset vector in verify.py's emulator and checks
-that it plays like the RAM edition (same walls from the same positions), that
-every weapon pose on screen matches art/weapon.png pixel for pixel, and that
+that walls match exact geometry, that every weapon pose on screen matches art/weapon.png pixel for pixel, and that
 the firing animation, bob, sprite limits and VBlank timing hold.
 
 Writes build/art_shot_*.png.
 """
 import json
+import math
 import os
+import random
 import sys
 
 import verify as v
@@ -29,6 +30,29 @@ class Cart(v.NES):
 
     def read(self, a):
         return self.prg[a & 0x3FFF] if a >= 0x8000 else super().read(a)
+
+
+LEVEL = [ln.strip() for ln in open(os.path.join(ROOT, "src", "hangar.map"))
+         if len(ln.strip()) == 16 and set(ln.strip()) <= set("#.DXEP")]
+
+
+def exact(px, py, ang, col):
+    """Grid walk along the game's ray (doors closed) -> half-height, plane id"""
+    sin = lambda a: round(math.sin(2 * math.pi * (a & 63) / 64) * 127)
+    cs, sn = sin(ang + 16), sin(ang)
+    dx, dy = ((64 * d + 2 * (col - 16) * p) / 16 / 512 for d, p in ((cs, -sn), (sn, cs)))
+    x, y = px / 4096, py / 4096
+    cx, cy = int(x), int(y)
+    tx = (cx + (dx > 0) - x) / dx if dx else 1e9
+    ty = (cy + (dy > 0) - y) / dy if dy else 1e9
+    while True:
+        side = ty <= tx
+        if side:
+            t, ty, cy = ty, ty + abs(1 / dy), cy + (1 if dy > 0 else -1)
+        else:
+            t, tx, cx = tx, tx + abs(1 / dx), cx + (1 if dx > 0 else -1)
+        if LEVEL[cy][cx] in "#DX":
+            return min(112, 112.5 / t), 16 | cy if side else cx
 
 
 def main():
@@ -88,6 +112,8 @@ def main():
         v.check(shown() == 0, "idle weapon matches frame 0 of the PNG")
         hud = bytes(nes.vram[0x2380:0x2394])
         v.check(hud[5:7] == b"\x09\x09" and hud[12:14] == b"\x04\x00", "HUD shows HP 99, AM 40")
+        font = {c for i in range(36) for y in range(8) for c in [chr_[0x1008 + i * 16 + y]]}
+        v.check(font == {0} and nes.vram[0x3F01] == nes.vram[0x3F05] != 0x0F, "HUD text is drawn in a visible colour")
         v.screenshot(nes, chr_, os.path.join(B, "art_shot_idle.png"))
 
         # Fire, one frame at a time
@@ -145,33 +171,44 @@ def main():
         nes.run_frames(24)
         v.check(zp("state") == 0 and zp("ammo") == 40 and shown() == 0, "A restarts with the weapon idle")
 
-        # Same view as the RAM edition, from every open cell
-        RL = v.load_labels()
-        ram = v.NES(open(os.path.join(B, "doom_ram.bin"), "rb").read(), v.load_segments()["CODE"])
+        # Walls against exact geometry, from random spots (fixed seed)
+        rng = random.Random(1)
+        cols = near = wrong = edges = 0
+        ram_l, ram = v.load_labels(), v.NES(open(os.path.join(B, "doom_ram.bin"), "rb").read(), v.load_segments()["CODE"])
         ram.run_frames(40)
-        level = [ln.strip() for ln in open(os.path.join(ROOT, "src", "hangar.map"))
-                 if len(ln.strip()) == 16 and set(ln.strip()) <= set("#.DXEP")]
-        views = differ = 0
         time = [0, 0]
-        for n, (y, x) in enumerate((y, x) for y in range(16) for x in range(16) if level[y][x] in ".PE"):
-            got = []
-            for k, (m, lab) in enumerate(((ram, RL), (nes, L))):
+        cells = [(x, y) for y in range(16) for x in range(16) if LEVEL[y][x] in ".PE"]
+        views = 150
+        for _ in range(views):
+            x, y = rng.choice(cells)
+            px, py = (c * 4096 + rng.randrange(1024, 3072) for c in (x, y))
+            ang = rng.randrange(64)
+            for k, (m, lab) in enumerate(((ram, ram_l), (nes, L))):
                 while m.pc != lab["sweep"]:
                     m.step()
                 m.ram[lab["state"]] = 2             # freeze the game logic
-                for name, val in (("pxh", x << 4 | 8), ("pyh", y << 4 | 8), ("ang", n * 5 & 63)):
+                for name, val in (("pxl", px & 255), ("pxh", px >> 8), ("pyl", py & 255), ("pyh", py >> 8), ("ang", ang)):
                     m.ram[lab[name]] = val
                 t0 = m.cycles
                 m.step()
                 while m.pc != lab["sweep"]:
                     m.step()
                 time[k] += m.cycles - t0
-                got.append(bytes(m.ram[lab["colh"]:lab["colh"] + 32] + m.ram[lab["colt"]:lab["colt"] + 32]))
-            views += 1
-            differ += got[0] != got[1]
-        v.check(differ == 0, f"walls match the RAM edition in {views} views")
+            for c in range(32):
+                want, plane = exact(px, py, ang, c)
+                h = zp("colh", c)
+                cols += 1
+                wrong += nes.ram[L["colw"] + c] != plane
+                near += abs(h - want) <= 1.5
+                # topmost wall pixel in the middle of the column, on screen
+                top = next((r * 8 + i for r in range(28) for i in range(8)
+                            if chr_[0x1008 + nes.vram[0x2000 + r * 32 + c] * 16 + i] >> 4 & 1), 224)
+                edges += abs(top - (112 - h)) <= 2
+        v.check(wrong <= cols * 0.005, f"rays hit the right wall ({cols - wrong} of {cols} columns)")
+        v.check(near >= cols * 0.99, f"wall heights within 1.5 pixels of exact ({near} of {cols})")
+        v.check(edges >= cols * 0.99, f"wall edges on screen follow the heights ({edges} of {cols})")
         fr = [t / views / v.FRAME for t in time]
-        v.check(fr[1] <= fr[0] + 0.01, f"it is no slower (frames per sweep: RAM {fr[0]:.2f}, art {fr[1]:.2f})")
+        v.check(fr[1] <= fr[0], f"no slower than the RAM edition (frames per sweep: RAM {fr[0]:.2f}, art {fr[1]:.2f})")
         v.check(nes.bad_vram_writes == 0, f"all PPU writes land in VBlank (latest at cycle {nes.max_vbl_used} of {v.VBL_LEN})")
     except v.Violation as ex:
         v.check(False, f"emulator violation: {ex}")

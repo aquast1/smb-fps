@@ -17,10 +17,26 @@
 ; output is the RAM payload.
 .ifdef ART
 .include "art.inc"
+.include "walls.inc"
 .export start
 WEAPONX   = 104                 ; weapon frame position: centred, on the HUD
 WEAPONY   = 159
 ENEMYOAM  = 46 * 4              ; weapon sprites first (in front), then enemies
+.macro COPY_COLUMNS             ; copy buf to VRAM (in VBlank, +32 increment set)
+        .repeat 4, C
+        lda #$20
+        sta PPUADDR
+        lda cbase
+        .if C
+        ora #C
+        .endif
+        sta PPUADDR
+        .repeat 28, R
+        lda buf + C * 28 + R
+        sta PPUDATA
+        .endrepeat
+        .endrepeat
+.endmacro
 .endif
 
 PPUCTRL   = $2000
@@ -110,6 +126,21 @@ wkey:    .res 1         ; pose now in OAM: $80 | bob * 8 | frame
 wx:      .res 1
 wy:      .res 1
 wptr:    .res 2
+ccol:    .res 1         ; next column to cast (runs one ahead of col)
+prevc:   .res 1         ; cell in front of the wall that was hit
+hkind:   .res 1         ; door / exit kind, $FF = wall
+fine:    .res 1         ; 1/16 steps within the last ray step
+fstep:   .res 1
+pal16:   .res 1         ; palette of the current column pair * 16
+ofs:     .res 1         ; column's offset in buf
+capi:    .res 1         ; edge shape: slope * 8 + pixel row
+crow:    .res 1         ; rows above the wall
+ccnt:    .res 1
+btile:   .res 1
+top:     .res 1
+bot:     .res 1
+tent:    .res 1         ; cell being checked for a skipped corner, or 0
+save:    .res 8         ; probe and step meanwhile
 .endif
 
 COPYLEN = copyend - map
@@ -331,15 +362,23 @@ setup:
         ldy #1
         jsr dirvec
         sty col                 ; Y = 0 after dirvec
+.ifdef ART
+        sty ccol
+.endif
 
 ; -------------------------------------------------------------------------
 ; Per frame: cast 4 columns, read the pad, wait for VBlank, write them
-frame:  lda col
+frame:
+.ifdef ART
+        jsr cast4
+.else
+        lda col
         sta cbase
 @cast:  jsr cast
         lda col
         and #3
         bne @cast
+.endif
         lda #1
         sta JOY1
         sta tmp                 ; ring counter: the 1 falls out after 8 reads
@@ -417,6 +456,9 @@ frame:  lda col
         sta OAMDMA
 @cols:  lda #CTRL_INC32         ; --- 4 wall columns, top to bottom
         sta PPUCTRL
+.ifdef ART
+        COPY_COLUMNS
+.else
         ldx cbase
 @k:     lda #$20
         sta PPUADDR
@@ -451,6 +493,7 @@ frame:  lda col
         inx
         cpx col
         bne @k
+.endif
         lda #0
         sta PPUSCROLL
         sta PPUSCROLL
@@ -550,6 +593,9 @@ run:    sta PPUDATA             ; Y >= 1
         bne run
         rts
 
+.ifdef ART
+.include "art_render.s"
+.else
 ; -------------------------------------------------------------------------
 ; cast: march one ray in 1/8-cell steps along (dir + plane*camX). The step
 ; count t is the perpendicular distance, so there is no fisheye correction.
@@ -637,6 +683,7 @@ cast:
         sty colt,x
         inc col
         rts
+.endif
 
 ; calch: A = t -> A = s = 27 - h4, where h4 = wall half-height in half
 ; tiles = 1 + min(24, 224/t), 2..25 (t <= 181 in a 16x16 map). Keeps Y.
@@ -852,11 +899,18 @@ ktile:  .repeat NDOORS
         .byte T_DOOR
         .endrepeat
         .byte T_EXIT, T_WALL0, T_WALL1, T_WALL2
+.ifdef ART
+kpal:   .repeat NDOORS
+        .byte 3 * $11
+        .endrepeat
+        .byte 0, 0, 0, 1 * $11, 1 * $11, 2 * $11, 2 * $11
+.else
 kpal:   .repeat NDOORS          ; attribute bits for a 2-column pair
         .byte KPAL_DOOR * $11
         .endrepeat
         .byte KPAL_EXIT * $11, KPAL_W0 * $11, KPAL_W1 * $11
         .byte KPAL_W2 * $11
+.endif
 capb:   .byte T_CAPB, T_FLOOR   ; [half-tile caps, none]
 sprtiles:
         .byte S_EN0, S_EN1, S_EN2, S_EN3, S_EN4, S_EN5
@@ -884,10 +938,14 @@ msg:    .byte T_BLANK, T_BLANK, T_BLANK, T_BLANK
 palette:
         SPRITE_PALETTES
 .endif
+.ifdef ART
+        BACKGROUND_PALETTES
+.else
         .byte PAL_P3C3, PAL_P3C2, PAL_P3C1, PAL_BG0     ; $3F0F..$3F0C
         .byte PAL_P2C3, PAL_P2C2, PAL_P2C1, PAL_BG0
         .byte PAL_P1C3, PAL_P1C2, PAL_P1C1, PAL_BG0
         .byte PAL_P0C3, PAL_P0C2, PAL_P0C1, PAL_BG0     ; $3F03..$3F00
+.endif
 
 .ifdef ART
 ; Firing animation: weapon.png frame and how many frames to show it.
@@ -905,4 +963,22 @@ calctab:                        ; calch by table: 26 - min(24, 224 / t)
         .endif
         .endrepeat
         WEAPON_DATA
+        WALL_TABLES
+ppal:   .repeat NDOORS          ; palette * 16 by kind
+        .byte 3 * 16
+        .endrepeat
+        .byte 0, 0, 0, 1 * 16, 1 * 16, 2 * 16, 2 * 16
+; Wall tile by palette * 16 + kind. Two columns share a palette, so a column
+; may have to show its shade with its neighbour's colours.
+.macro BODIES s0, s1, s2, s3, s4, s5
+        .repeat NDOORS
+        .byte B_DOOR
+        .endrepeat
+        .byte B_EXIT, s0, s1, s2, s3, s4, s5
+        .res 16 - NDOORS - 7, B_FLAT
+.endmacro
+ltile:  BODIES B_FLAT, B_DITH, B_DARK, B_DARK, B_DARK, B_DARK
+        BODIES B_FLAT, B_FLAT, B_FLAT, B_DITH, B_DARK, B_DARK
+        BODIES B_FLAT, B_FLAT, B_FLAT, B_FLAT, B_FLAT, B_DITH
+        BODIES B_DARK, B_DARK, B_DARK, B_DARK, B_DARK, B_DARK
 .endif

@@ -26,7 +26,7 @@ def parse_inc(path):
     return syms
 
 
-# 5x7 font, original. '#' = colour 3.
+# 5x7 font, original. '#' = colour 1 (colour 3 is black).
 FONT = {
     "0": [".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."],
     "1": ["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."],
@@ -177,7 +177,7 @@ def split16(rows, height):
 def font_tile(glyph):
     rows = []
     for r in glyph:
-        rows.append("0" + "".join("3" if c == "#" else "0" for c in r) + "00")
+        rows.append("0" + "".join("1" if c == "#" else "0" for c in r) + "00")
     rows.append("00000000")
     return tile_from_rows(rows)
 

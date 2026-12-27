@@ -44,7 +44,7 @@ shoot the Koopa waiting behind it twice and walk into the hangar) and writes, al
 `make` also builds a second cartridge from the same source (`-D ART=1`). It
 runs from PRG-ROM, so the 1,280-byte limit does not apply, and it has its own
 CHR: a pump shotgun with a firing animation (flash, recoil, pump) that bobs
-while you walk. The level, rules and raycaster are the same. `make run-art`
+while you walk. The level and rules are the same. `make run-art`
 starts it in Nestopia.
 
 Its art comes from PNG files. To change the weapon, edit `art/weapon.png` and
@@ -52,12 +52,27 @@ run `make`:
 
 - The sheet is one row of 48×64 frames: idle, big flash, small flash, recoil,
   pump back. The order and timing are in `wseq` / `wticks` in `src/doom_ram.s`.
-- `art/art.json` lists the sheets and the four sprite palettes (NES colours).
+- `art/art.json` lists the sheets and the sprite and background palettes (NES
+  colours).
 - Each 8×8 tile can use three colours plus transparent, from one palette.
   `tools/png2chr.py` picks the best palette per tile and the nearest colours,
   and prints how many pixels it had to change.
 - The build stops if a frame needs too many tiles or sprites, or has more than
   8 sprites side by side.
+
+It also has its own wall renderer (`src/art_render.s`), which avoids the tile
+grid of the RAM edition:
+
+- Ray distances are refined to 1/128 cell and wall heights are in pixels.
+- Wall edges are sloped tiles that follow the perspective.
+- Wall tiles have no seams. Panel joints sit at fixed places on the walls, so
+  they bunch up with distance and slide past as you move.
+- Walls fade through six shades, and the floor and ceiling darken towards the
+  horizon.
+
+Columns are composed in RAM and copied by unrolled code, so every tile can
+differ. The latest PPU write lands at cycle 1,649 of 2,273. `tools/gen_walls.py`
+draws the tiles and tables.
 
 ## Controls (controller 1)
 
@@ -209,6 +224,8 @@ palette.
 | `ld/doom_ram.cfg`, `ld/nes_test.cfg` | ld65 configs |
 | `tools/gen_map.py` | level → `build/map.inc` (packed map, doors, enemies, start, sine table) |
 | `tools/gen_chr.py` | original placeholder 8 KB CHR → `build/chr.bin`, at the SMB tile indices read from `tiles.inc` |
+| `src/art_render.s` | art edition: raycaster and wall renderer |
+| `tools/gen_walls.py` | art edition: wall, floor and ceiling tiles, edge and distance tables |
 | `src/art_cart.s`, `ld/art.cfg` | art edition: cartridge header, reset code, ld65 config |
 | `art/art.json`, `art/*.png` | art edition: palettes, sheet settings and sprite sheets |
 | `tools/png2chr.py` | PNG sheets → `build/art.chr` + `build/art.inc` (tiles, metasprites, palettes) |
