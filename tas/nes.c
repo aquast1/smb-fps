@@ -100,9 +100,21 @@ static void step(void){if(nmi_pend){nmi_pend=0;rd(PC);rd(PC);intr(0xfffa,0);retu
  static const int M1[8]={8,2,1,5,9,3,7,6};static const int M2[8]={1,2,0,5,0,3,0,6};
  if(cc==1){if(op==0x89){jam=op;return;}a=am(M1[m],hi==4);if(hi==4){wr(a,A);return;}d=rd(a);switch(hi){case 0:A|=d;NZ(A);break;case 1:A&=d;NZ(A);break;case 2:A^=d;NZ(A);break;case 3:adc(d);break;case 5:A=d;NZ(A);break;case 6:cmp(A,d);break;case 7:adc(d^255);}return;}
  if(cc==2&&(m&1)&&hi!=4&&hi!=5){a=am(M2[m],1);d=rd(a);wr(a,d);d=shf(hi,d);wr(a,d);return;}
- if(cc==3&&hi==2&&m!=2){a=am(M1[m],1);d=rd(a);wr(a,d);d=shf(2,d);wr(a,d);A^=d;NZ(A);return;} // SRE
+ // undocumented opcodes: the 1-2 glitch runs game data as code
+ if((op&0x1f)==0x1a){rd(PC);return;} // NOP
+ if(op==0x80||op==0x82||op==0xc2||op==0xe2||op==0x89){rd(PC++);return;}
+ if(cc==0&&(m&1)){rd(am(m==1?2:m==3?5:m==5?3:6,0));return;} // NOP with a read; the real opcodes were handled above
+ if(cc==3&&m!=2){static const int M3[8]={8,2,0,5,9,3,7,6};int q=M3[m];if(hi==4||hi==5){if(m==5)q=4;if(m==7)q=7;}
+  if(hi==4){if(m!=4&&m<6){wr(am(q,1),A&X);return;}}
+  else if(hi==5){if(m!=6){A=X=rd(am(q,0));NZ(A);return;}}
+  else{a=am(q,1);d=rd(a);wr(a,d);d=shf(hi,d);wr(a,d);switch(hi){case 0:A|=d;NZ(A);break;case 1:A&=d;NZ(A);break;case 2:A^=d;NZ(A);break;case 3:adc(d);break;case 6:cmp(A,d);break;case 7:adc(d^255);}return;}}
+ if(cc==3&&m==2){d=rd(PC++);switch(hi){case 0:case 1:A&=d;NZ(A);P=(P&~1)|A>>7;return;case 2:A&=d;A=shf(2,A);return;
+  case 3:A&=d;A=A>>1|(P&1)<<7;NZ(A);P=(P&~0x41)|(A>>6&1)|((A>>6^A>>5)&1)<<6;return;case 6:{u8 r=A&X;P=(P&~1)|(r>=d);X=r-d;NZ(X);return;}case 7:adc(d^255);return;}PC--;}
  jam=op?op:1;}
-void nes_reset(void){A=X=Y=0;S=0xfd;P=0x24;PC=prg[0x7ffc&prgmask]|prg[0x7ffd&prgmask]<<8;cyc=0;sl=dot=0;odd=0;for(int i=0;i<7;i++)tick();}
+// Power-on: everything the emulator remembers is cleared, so runs cannot affect each other.
+static void clear(void){memset(vram,0,2048);memset(pal,0,32);memset(oam,0,256);bus=0;nmi_line=nmi_pend=0;ctrl=mask=stat=oaddr=rbuf=fx=w=iobus=0;v=t=0;s0x=-1;frame_done=latch_req=0;strobe=0;sh[0]=sh[1]=pads[0]=pads[1]=0;jam=0;
+ memset(pu,0,sizeof pu);ten=tper=ttim=tseq=tlen=tctl=tlin=trl=tlrl=nen=nper=ntim=nlen=nhalt=ncv=nvol=nenvs=nenvd=nenvdiv=nmode=0;nsh=1;fcmode=fccnt=an=ac=noise_trig=0;acc=asum=hp=lpprev=0;}
+void nes_reset(void){clear();A=X=Y=0;S=0xfd;P=0x24;PC=prg[0x7ffc&prgmask]|prg[0x7ffd&prgmask]<<8;cyc=0;sl=dot=0;odd=0;for(int i=0;i<7;i++)tick();}
 // run to the next event: 1 = controllers latched (set pads, call nes_latch), 2 = vblank, 3 = jammed
 int nes_run(void){for(;;){if(latch_req){latch_req=0;return 1;}if(frame_done){frame_done=0;return 2;}if(jam)return 3;step();}}
 void nes_latch(int a,int b){pads[0]=a;pads[1]=b;sh[0]=a;sh[1]=b;}

@@ -76,8 +76,9 @@ draws the tiles and tables.
 
 ### Running inside SMB (`make video`)
 
-`tas/` plays an existing SMB run up to its code execution exploit, loads the RAM
-edition through both controllers and records it. See `tas/VIDEO.md`.
+`tas/` plays SMB from power-on into Mikola Lysenko's World 1-2 code execution
+exploit, loads the RAM edition through both controllers and records it. The result
+is also a normal FCEUX movie, `build/tas/hangar-breach.fm2`. See `tas/VIDEO.md`.
 
 ## Controls (controller 1)
 

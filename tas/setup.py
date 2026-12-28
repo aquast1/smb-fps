@@ -1,13 +1,15 @@
-"""Download the published run (TASVideos #8991 by OnehundredthCoin) and write the
-overlay font. The run's inputs are not stored in this repo."""
-import io,os,sys,urllib.request,zipfile
+"""Download the World 1-2 exploit movie (Mikola Lysenko's ratnes, MIT License) and
+write the overlay font."""
+import hashlib,os,sys,urllib.request
 R=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); T=R+'/build/tas'; os.makedirs(T,exist_ok=True)
 sys.path.insert(0,R+'/tools')
 from gen_chr import FONT
-if not os.path.exists(T+'/Input Log.txt'):
-    q=urllib.request.Request('https://tasvideos.org/8991S?handler=Download',headers={'User-Agent':'smb-fps'})
-    z=zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(q).read())); z=zipfile.ZipFile(io.BytesIO(z.read(z.namelist()[0])))
-    with z.open('Input Log.txt') as f, open(T+'/Input Log.txt','wb') as o: o.write(f.read(400000))  # up to the exploit
+URL='https://raw.githubusercontent.com/mikolalysenko/ratnes/afdffccf3aa00fc9e653eec53beaec552ab82b9e/runs/mario-3416.fm2'
+SHA='1bf7fefecce9ec603baccada5c25d371f4add1404445a85749592ff40ba11d4e'
+if not os.path.exists(T+'/mario-3416.fm2'):
+    d=urllib.request.urlopen(URL).read()
+    if hashlib.sha256(d).hexdigest()!=SHA: sys.exit('mario-3416.fm2 is not the expected file')
+    open(T+'/mario-3416.fm2','wb').write(d)
 F=dict(FONT); e='.....'
 F.update({'.':[e]*5+['.##..','.##..'],':':[e,'.##..','.##..',e,'.##..','.##..',e],'/':['....#','...#.','...#.','..#..','.#...','.#...','#....'],
  '+':[e,'..#..','..#..','#####','..#..','..#..',e],'-':[e]*3+['#####']+[e]*3,'#':['.#.#.','.#.#.','#####','.#.#.','#####','.#.#.','.#.#.'],

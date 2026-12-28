@@ -1,27 +1,22 @@
-"""Python side of the replay emulator (nes.c): boots SMB with the RAM preset and
-reads the published run's inputs."""
+"""Python side of the replay emulator (nes.c): boots SMB from power-on, reads
+and writes FM2 movies."""
 import ctypes as C,os,zlib,struct
 B=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),'build'); T=os.path.join(B,'tas')
 L=C.CDLL(T+'/libnes.so')
-# RAM as the cartridge swap leaves it: valid (zero) high scores and the warm-boot
-# marker, so SMB keeps world N, plus the loader from TASVideos #8991 at $016B.
-LOADER=bytes.fromhex('a9018d164085c04a8d1640ad16404a26c090f8a5c060a202206b0195c1ca10f8a000206b0191c2c8c4c190f6206b01f0e5206b0185c3206b0185c26cc200')
 def arr(n,ty,c): return (ty*c).in_dll(L,n)
 ram=arr('ram',C.c_uint8,2048); fb=arr('fb',C.c_uint32,256*240); vram=arr('vram',C.c_uint8,2048)
 def boot():
     d=open(os.environ['SMB_ROM'],'rb').read(); arr('prg',C.c_uint8,32768)[:]=d[16:16+32768]; arr('chr',C.c_uint8,8192)[:]=d[16+32768:16+40960]
     C.c_int.in_dll(L,'prgmask').value=0x7fff; C.c_int.in_dll(L,'vmirror').value=1
-    r=bytearray(2048); r[0x16b:0x16b+len(LOADER)]=LOADER; r[0x7fd]=0x16; r[0x7ff]=0xA5; ram[:]=bytes(r); L.nes_reset(); return r
-ORD='UDLRSsBA'   # log order: Up Down Left Right Start Select B A
-BIT=dict(A=128,B=64,s=32,S=16,U=8,D=4,L=2,R=1)
-def rows(n):
-    out=[]
-    with open(T+'/Input Log.txt') as f:
-        for ln in f:
-            if ln.startswith('|'):
-                p=ln.rstrip('\n').split('|')[-2]; out.append(sum(BIT[ORD[i]] for i,c in enumerate(p) if c!='.'))
-                if len(out)>=n: break
-    return out
+    ram[:]=bytes(2048); L.nes_reset()
+COLS='RLDUTSBA'   # FM2 button order; column i is bit i of the byte the game sees
+def read_fm2(path):
+    """-> one (pad 1, pad 2) per frame"""
+    return [tuple(sum(1<<i for i,c in enumerate(p[:8]) if c not in ' .') for p in l.split('|')[2:4]) for l in open(path) if l[0]=='|']
+def write_fm2(path,rows,comments=()):
+    f=lambda v:''.join(c if v>>i&1 else '.' for i,c in enumerate(COLS))
+    head=['version 3','emuVersion 22020','rerecordCount 0','palFlag 0','romFilename Super Mario Bros. (World)','romChecksum base64:jjYwGG411HcjG/j9UOVM3Q==','guid 00000000-0000-0000-0000-000000000000','fourscore 0','port0 1','port1 1','port2 0',*('comment '+c for c in comments)]
+    open(path,'w',newline='\n').write('\n'.join(head+['|%d|%s|%s||'%(1 if k==0 else 0,f(a),f(b)) for k,(a,b) in enumerate(rows)])+'\n')
 def png(path,w=256,h=240,buf=None):
     b=buf or fb; raw=bytearray()
     for y in range(h):

@@ -75,8 +75,8 @@ video: all
 	$(PY) tas/setup.py
 	$(CC) -O2 -shared -fPIC -o $(B)/tas/libnes.so tas/nes.c -lm
 	$(CC) -O2 -shared -fPIC -I $(B)/tas -o $(B)/tas/liboverlay.so tas/overlay.c
-	$(CA65) -o $(B)/tas/stage2.o tas/stage2.s
-	$(LD65) -C ld/stage2.cfg -o $(B)/tas/stage2.bin $(B)/tas/stage2.o
+	$(CA65) -o $(B)/tas/loader.o tas/loader.s
+	$(LD65) -C ld/loader.cfg -o $(B)/tas/loader.bin $(B)/tas/loader.o
 	$(PY) tas/run.py
 	$(PY) tas/video.py $(FFMPEG) $(VIDEO)
 

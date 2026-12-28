@@ -1,12 +1,43 @@
-"""Scripted run: published SMB inputs up to the exploit, the game sent through both
-controllers, then a scripted player. Saves every input to build/tas/run.pkl."""
+"""Build the movie: Mikola Lysenko's World 1-2 exploit, a loader typed in through the
+controllers, the game sent through both of them, then a scripted player.
+Writes build/tas/hangar-breach.fm2, a normal FCEUX movie from power-on.  Usage: run.py"""
 from lib import *
-import math,pickle,sys
+import math,collections,pickle,sys
 LB={p[2][1:]:int(p[1],16) for p in (l.split() for l in open(B+'/doom_ram.lbl')) if len(p)==3}
 z=lambda n,i=0: ram[LB[n]+i]
-pay=open(B+'/doom_ram.bin','rb').read(); pay=pay+bytes(1280-len(pay)); s2=open(T+'/stage2.bin','rb').read()
-BASE=rows(9000)   # two per frame: controller read, vblank
-stage1=[2,0,len(s2)]+list(s2)+[1,2,0]
+pay=open(B+'/doom_ram.bin','rb').read(); SIZE=len(pay); pay+=bytes(1280-SIZE)
+loader=open(T+'/loader.bin','rb').read()
+HANDOFF=3450      # the exploit is set up; from here every row is ours
+PREFIX=read_fm2(T+'/mario-3416.fm2')[:HANDOFF]
+
+# The exploit leaves SMB jumping to $06FC every frame. That is where it stores the
+# controllers, so pad 1 is an opcode, pad 2 the address, and the next byte is 0: one
+# instruction per frame. A, X and Y are always $06, $FF and $0E there; stores plus
+# INC/DEC/ASL/LSR make any value. SMB drops Start and Select when they are held for a
+# second frame, so neither may repeat. (Method: github.com/paapa-kusi/smb-ace-ff3, MIT.)
+OP=dict(STA=0x8D,STX=0x8E,STY=0x8C,INC=0xEE,DEC=0xCE,ASL=0x0E,LSR=0x4E,JMP=0x4C); SS=0x30
+def recipes():
+    best={6:('STA',),255:('STX',),14:('STY',)}; todo=collections.deque(best)
+    fs=dict(INC=lambda v:v+1&255,DEC=lambda v:v-1&255,ASL=lambda v:v<<1&255,LSR=lambda v:v>>1)
+    while todo:
+        v=todo.popleft()
+        for op,f in fs.items():
+            if f(v) not in best: best[f(v)]=best[v]+(op,); todo.append(f(v))
+    return best
+def type_in(code,at):
+    rec=recipes(); left={at+i:list(rec[b]) for i,b in enumerate(code)}; out=[]; held=(SS,SS)
+    while left:
+        ok=[a for a,q in left.items() if not (OP[q[0]]&held[0]&SS or a&held[1]&SS)]
+        if ok:
+            share=collections.Counter()
+            for a,q in left.items(): share[a&SS]+=len(q)
+            a=max(ok,key=lambda a:(share[a&SS],len(left[a]),-a)); row=(OP[left[a].pop(0)],a)
+            if not left[a]: del left[a]
+        else: row=(OP['ASL'],0)          # harmless: SMB's leftovers shift $0000 anyway
+        out.append(row); held=row
+    if at&held[1]&SS: out.append((OP['ASL'],0))
+    return out+[(OP['JMP'],at)]
+
 WP=[('go',6.6,3.5),('open',0,0),('go',8.3,3.5),('hunt',0),('go',7.0,3.5),('go',3.6,3.6),('go',3.5,5.0),('open',16,1),('go',3.6,7.1),('go',13.6,7.5),('go',14.5,8.6),('go',14.4,11.2),('go',11.3,11.4),('open',16,2),('hunt',2),('go',11.0,13.5),('go',8.0,14.3),('go',5.0,14.4),('go',1.9,13.6),('open',32,9),('end',)]
 class Bot:
     def __init__(s): s.k=0; s.sw=None; s.btn=0; s.tick=0; s.fired=0; s.log=[]; s.wait=0
@@ -45,41 +76,37 @@ class Bot:
         elif d<=-2: b|=2
         if abs(d)<=9: b|=8
         return b
-def run(record=None,maxgame=2600,replay=None,onframe=None):
-    boot(); C.c_int.in_dll(L,'jam').value=0
-    i=0; fr=0; phase='smb'; q=[]; log=[]; ev=[]; cur=(0,0); bot=Bot(); gs=None; endf=None; n=0
+def play(rows,onframe=None,stop=None,live=None):
+    """Run from power-on with one row per frame. live() supplies rows past the end."""
+    boot(); fr=0; cur=(0,0)
     while True:
-        e=L.nes_run(); pc=L.nes_pc()
-        if e==3: raise SystemExit('JAM %02x at %04x frame %d'%(L.nes_jam(),pc,fr))
+        e=L.nes_run()
+        if e==3: sys.exit('jammed: opcode %02x at %04x, frame %d'%(L.nes_jam(),L.nes_pc(),fr))
         if e==1:
-            if replay is not None: cur=replay[n]
-            else:
-                if phase=='smb' and 0x16b<=pc%0x800<0x1b0 and pc<0x2000: phase='stage1'; q=list(stage1); ev.append(('ace',fr,L.nes_ctrl()))
-                if phase=='stage1' and not q: phase='stage2'; q=[(pay[k],pay[k+1]) for k in range(0,1280,2)]; ev.append(('stage2',fr))
-                if phase=='stage2' and not q: phase='game'; ev.append(('game',fr)); gs=fr
-                if phase=='smb': cur=(BASE[i],0); i+=1
-                elif phase=='stage1': cur=(q.pop(0),0)
-                elif phase=='stage2': cur=q.pop(0)
-                else: cur=(bot.pads(),0)
-            n+=1; log.append(cur); L.nes_latch(*cur)
+            if fr+1<len(rows): cur=rows[fr+1]
+            elif live: cur=(live(),0)
+            else: cur=(0,0)
+            L.nes_latch(*cur)
         else:
-            i+=1; fr+=1
-            if onframe: onframe(fr,cur,phase)
-            if replay is not None:
-                if n>=len(replay)-1: break
-            elif phase=='game':
-                if z('state') and endf is None: endf=fr; ev.append(('state',z('state'),fr))
-                if (endf and fr>endf+120) or fr>gs+maxgame: break
-    return log,ev,bot,fr
+            fr+=1
+            if live and fr>=len(rows): rows.append(cur)
+            if onframe: onframe(fr,rows[fr] if fr<len(rows) else (0,0))
+            if stop and stop(fr): return fr
 if __name__=='__main__':
-    log,ev,bot,fr=run()
-    print(ev,'frames',fr,'inputs',len(log)); g=[e for e in ev if e[0]=='game']
-    if not g or z('state')!=2: sys.exit('the run did not reach the exit')
-    h=[]; ok=[]
-    def of(fr,cur,ph):
-        h.append(zlib.crc32(bytes(fb)))
-        if fr==g[0][1]+1: ok.append(bytes(ram[0x300:0x300+1277])==pay[:1277])
-    run(replay=log,onframe=of); a=list(h); h.clear(); run(replay=log,onframe=of)
-    if a!=h or ok!=[True,True]: sys.exit('replay differs, or the game in RAM is not the built one')
-    print('replay identical, game in RAM matches build/doom_ram.bin; gameplay %.1f s'%((fr-g[0][1])/60.1))
-    pickle.dump((log,ev),open(T+'/run.pkl','wb'))
+    typed=type_in(loader,0x80); data=[(pay[k],pay[k+1]) for k in range(0,1280,2)]
+    rows=PREFIX+typed+data; start=len(rows)
+    print('exploit at %d, loader typed in %d frames, game sent in %d, starts at frame %d'%(HANDOFF,len(typed),len(data),start))
+    got=[]; bot=Bot(); done=[None]
+    def of(fr,cur):
+        if fr==start: got.append(bytes(ram[0x300:0x300+SIZE])==pay[:SIZE])
+        if fr>start+5 and z('state') and not done[0]: done[0]=fr
+    play(rows,of,lambda fr:(done[0] and fr>done[0]+120) or fr>start+2600,bot.pads)
+    for l in bot.log: print('  ',l)
+    print('game arrived intact:',got,' state',z('state'),' hp',z('hp'),' gameplay %.1f s'%((len(rows)-start)/60.1))
+    if got!=[True] or z('state')!=2: png(T+'/fail.png'); sys.exit('the run did not reach the exit')
+    write_fm2(T+'/hangar-breach.fm2',rows,['author World 1-2 exploit: Mikola Lysenko (github.com/mikolalysenko/ratnes)'])
+    again=read_fm2(T+'/hangar-breach.fm2'); h=[[],[]]
+    for k in (0,1): play(again,lambda fr,c:h[k].append(zlib.crc32(bytes(fb)+bytes(ram))),lambda fr:fr>=len(again)-1)
+    if again!=rows or h[0]!=h[1] or z('state')!=2: sys.exit('the saved movie does not replay')
+    print('hangar-breach.fm2: %d frames, replays identically'%len(rows))
+    pickle.dump(dict(start=start,done=done[0]),open(T+'/run.pkl','wb'))
