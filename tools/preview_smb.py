@@ -217,12 +217,9 @@ def main():
         d.shot("smb_shot_door.png")
         d.press(v.BTN_A)                                # open it
         d.run(30)
-        d.until(lambda: d.zp("pxh") >= 0x88, v.BTN_UP)  # through the doorway
-        d.turn_to(16)                                   # face south
-        d.until(lambda: d.zp("pyh") >= 0x58, v.BTN_UP)  # down to row 5
-        d.turn_to(0)                                    # face east: Koopa ahead
-        d.until(lambda: d.zp("pxh") >= 0x98, v.BTN_UP)
-        d.run(30)
+        # the Koopa has walked over and waits behind the door
+        d.until(lambda: d.zp("target") == 0, 0, 1200)
+        d.run(16)
         d.shot("smb_shot_enemy.png")
         e0 = d.zp("ehp")
         d.run(3, v.BTN_B)                               # fire: grab the flash
@@ -230,8 +227,12 @@ def main():
         d.run(2)
         d.shot("smb_shot_fire.png")
         d.run(30)
-        d.press(v.BTN_B)                                # second hit kills it
+        for _ in range(4):                              # second hit kills it
+            if d.zp("ehp"):
+                d.press(v.BTN_B)
         d.run(60)
+        d.until(lambda: d.zp("pxh") >= 0xA8, v.BTN_UP)  # on into the hangar
+        d.run(30)
         print(f"  enemy hp {e0} -> {d.zp('ehp')}, player hp {d.zp('hp')}, ammo {d.zp('ammo')}, "
               f"{nes.frame} frames")
         if d.zp("ehp") != 0:

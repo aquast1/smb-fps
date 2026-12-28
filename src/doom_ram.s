@@ -27,13 +27,12 @@ NENEMY = 3
 EHP0   = 2              ; shots to kill an enemy
 HP0    = 99
 AMMO0  = 40
-DMG    = 7              ; damage per enemy attack (every 4th sweep)
-REACH  = 14             ; enemies attack when seen closer than this (1/8 cells)
+DMG    = 7              ; damage per attack (every 4th sweep, from the next cell)
 
 ; =========================================================================
 .segment "ZEROPAGE"
 ; --- block copied from initdata on (re)start: order must match ---
-map:     .res 32        ; solid bits: byte = row + 16*(x>=8), bit7 = (x&7)==0
+map:     .res 32        ; wall bits (doors are not walls): byte = row + 16*(x>=8), bit7 = (x&7)==0
 doors:   .res NDOORS+1  ; closed door cells (yyyyxxxx), $FF once opened; exit
 epos:    .res NENEMY    ; enemy cells
 ehp:     .res NENEMY    ; 0 = dead
@@ -48,6 +47,7 @@ copyend:
 ; --- cleared on (re)start ---
 state:   .res 1         ; 0 play, 1 dead, 2 won
 emin:    .res NENEMY    ; first column the enemy was seen in ($FF = unseen)
+target:  .res 1         ; enemy hit by the centre ray ($FF = none); after emin!
 emax:    .res NENEMY    ; last column it was seen in
 edist:   .res NENEMY    ; ray distance where first seen
 rxl:     .res 1         ; ray / probe position (same layout as pxl..pyh)
@@ -72,7 +72,7 @@ cbase:   .res 1         ; first column of the pending 4
 colh:    .res 32        ; wall half-height (tiles) per column
 colt:    .res 32        ; wall tile per column
 seen:    .res 1         ; enemy already recorded in this column
-lastc:   .res 1         ; last open cell the ray checked for enemies
+lastc:   .res 1         ; cell the ray is in (looked up once per cell)
 tmp:     .res 1
 tmp3:    .res 1
 tmp4:    .res 1
@@ -83,10 +83,13 @@ joyprev: .res 1
 joynew:  .res 1
 flash:   .res 1
 sweepc:  .res 1
-cnt:     .res 1
 xsav:    .res 1
 ysav:    .res 1
 esav:    .res 1
+pcel:    .res 1         ; player's cell
+cand:    .res 1         ; cell an enemy wants to enter
+mask:    .res 1         ; axis being tried: $0F = x, $F0 = y
+pattr:   .res 1         ; sprite palette for meta
 
 COPYLEN = copyend - map
 
@@ -170,10 +173,23 @@ sweep:
         jsr dirvec
         ldx #pxl
         ldy #vxl
-        jsr try
-        ldx #pyl
-        ldy #vyl
-        jsr try
+@try:   jsr add1                ; per axis: probe two steps ahead, keep one
+        jsr add1                ; if that cell is open, else none
+        stx xsav
+        sty ysav
+        jsr pcell
+        jsr rcell
+        ldx xsav
+        ldy ysav
+        bcc :+
+        jsr sub1
+:       jsr sub1
+        inx
+        inx
+        iny
+        iny
+        cpx #pyl+2
+        bne @try
 @nomove:
         bit joynew
         bvc @nos                ; B: fire
@@ -182,38 +198,80 @@ sweep:
         sta $400F               ; gunshot (length index = ammo/8, never 0)
         dec ammo
         inc flash
-        ldx #NENEMY-1           ; hitscan: enemy spanning the centre columns
-@h:     lda emin,x
-        cmp #17
-        bcs @hn
-        lda emax,x
-        cmp #15
-        bcc @hn
+        ldx target              ; hitscan: whatever the centre ray met first
+        bmi @nos
         dec ehp,x
-        bcs @nos
-@hn:    dex
-        bpl @h
 @nos:   bit joynew
-        bpl @ai                 ; A: use
-        jsr use
-@ai:    inc sweepc              ; every 4th sweep, enemies seen within
-        lda sweepc              ; REACH last sweep hit the player
-        and #3
+        bpl @ai                 ; A: use. Probe 1/2, 1, 3/2 cells ahead for
+        jsr pcell               ; a door (open it) or the exit (win)
+        lda ang
+        ldy #4
+        jsr dirvec
+@p:     dec shcnt               ; 4 after dirvec: three probes
+        beq @ai
+        ldx #rxl
+        ldy #vxl
+        jsr add2
+        jsr rcid
+        jsr rcell
+        bcc @p
+        bmi @ai                 ; plain wall
+        cpy #NDOORS
+        bne @op
+        lda #2
+        sta state
+@op:    lda #$FF                ; out of the table: a door is open, the
+        sta doors,y             ; pressed switch turns into plain wall
+@ai:    inc sweepc              ; every 4th sweep each live enemy hits the
+        lda sweepc              ; player from the next cell, and every 8th
+        and #3                  ; it walks one cell closer (x first, then y)
         bne setup
+        jsr pcell
+        sta pcel
         ldx #NENEMY-1
-@e:     lda emin,x
-        bmi @n
-        lda edist,x
-        cmp #REACH
-        bcs @n
-        lda hp
-        sbc #DMG-1              ; C = 0 here
-        bcs :+
-        lda #0
-:       sta hp
+@e:     lda ehp,x
+        beq @n
+        lda epos,x
+        cmp pcel
+        beq @atk                ; player walked into its cell
+        lda #$0F
+@ax:    sta mask
+        and pcel
+        sta tmp
+        lda epos,x
+        and mask
+        cmp tmp
+        beq @nax                ; already level on this axis
+        lda mask
+        and #$11                ; one cell: +/-1 or +/-16
+        bcc :+
+        eor #$FF                ; C = 1 completes the negation
+:       adc epos,x
+        cmp pcel
+        beq @atk
+        sta cand
+        lda sweepc
+        and #4
         bne @n
+        stx esav
+        lda cand
+        jsr rcell
+        ldx esav
+        bcs @nax                ; wall or closed door: try the other axis
+        lda cand
+        sta epos,x
+        bcc @n
+@nax:   lda mask
+        eor #$FF
+        bmi @ax                 ; $0F -> $F0 -> done
+        bpl @n
+@atk:   lda hp                  ; C = 1 here
+        sbc #DMG
+        bcs :+
         lda #1
         sta state
+        lsr                     ; A = 0
+:       sta hp
 @n:     dex
         bpl @e
 
@@ -226,26 +284,23 @@ setup:
         ldx #3
 @s1:    lda vxl,x
         sta raxl,x
+        lda #$FF                ; nothing seen yet: emin[0..2] and target
+        sta emin,x
         dex
         bpl @s1
         lda ang
         clc
-        adc #16
-        ldy #5                  ; 16 * v (v = 2 * plane)
+        adc #48
+        ldy #5                  ; -16 * v (v = 2 * plane)
         jsr dirvec
         ldx #raxl
         ldy #vxl
-        jsr sub2
-        lda dang                ; = ang + 16
+        jsr add2
+        lda dang                ; = ang + 48
+        eor #32
         ldy #1
         jsr dirvec
-        lda #$FF
-        ldx #NENEMY-1
-@s3:    sta emin,x
-        dex
-        bpl @s3
-        inx
-        stx col
+        sty col                 ; Y = 0 after dirvec
 
 ; -------------------------------------------------------------------------
 ; Per frame: cast 4 columns, read the pad, wait for VBlank, write them
@@ -308,18 +363,8 @@ frame:  lda col
         sbc #10
         inx
         bne @ht
-@ho:    pha
-        txa
-.if T_DIGIT0
-        clc
-        adc #T_DIGIT0
-.endif
-        sta PPUDATA
-        pla
-.if T_DIGIT0
-        clc
-        adc #T_DIGIT0
-.endif
+@ho:    stx PPUDATA             ; (digit tiles are $00-$09)
+.assert T_DIGIT0 = 0, error, "HUD digits must start at tile 0"
 @hc:    sta PPUDATA
         iny
         cpy #HUDLEN
@@ -388,19 +433,20 @@ frame:  lda col
 ; -------------------------------------------------------------------------
 ; Sprites: weapon (+muzzle flash) and enemy metasprites into the OAM buffer
 sprites:
-        lda #199
+        lda #199-24             ; (its tiles are rows 3-5 of sprtiles)
         sta tmp3
         lda #120
         sta tmp4
         ldx #11                 ; weapon tiles: sprtiles[6..11]
         ldy #0
+        sty pattr
         jsr meta
-        lda flash
+        ldx flash
         bne @en
-        lda #$FF                ; hide the flash row
-        sta OAM+16
-        sta OAM+20
-@en:    ldx #0
+        dex                     ; hide the flash row
+        stx OAM+16
+        stx OAM+20
+@en:    ldx #NENEMY-1
 @e:     stx esav
         lda emin,x
         bmi @hide
@@ -420,18 +466,21 @@ sprites:
         bcs @show
 @hide:  lda #$EF                ; rows at $EF/$F7/$FF: all off screen
 @show:  sta tmp3
+        ldx esav                ; (calch clobbers X)
+        lda ehp,x               ; one hit left: palette 1
+        and #1
+        sta pattr
         ldx #5
         jsr meta
 @nx:    ldx esav
-        inx
-        cpx #NENEMY
-        bne @e
+        dex
+        bpl @e
         jmp sweep
 
-; meta: 2x3 metasprite at (tmp4, tmp3), tiles sprtiles[X-5..X] -> OAM[Y]
-meta:   lda #5
-        sta cnt
-@t:     lda cnt
+; meta: 2x3 metasprite at (tmp4, tmp3), palette pattr, tiles sprtiles[X-5..X]
+; -> OAM[Y]. X = 5 or 11; column = X & 1, row = X / 2
+meta:
+@t:     txa
         and #$FE
         asl
         asl
@@ -439,9 +488,9 @@ meta:   lda #5
         sta OAM,y
         lda sprtiles,x
         sta OAM+1,y
-        lda #0
+        lda pattr
         sta OAM+2,y
-        lda cnt
+        txa
         and #1
         asl
         asl
@@ -453,9 +502,10 @@ meta:   lda #5
         iny
         iny
         dex
-        dec cnt
-        bpl @t
-        rts
+        bmi @r
+        cpx #5
+        bne @t
+@r:     rts
 
 run:    sta PPUDATA             ; Y >= 1
         dey
@@ -484,25 +534,25 @@ cast:
         bpl @sx
         dey
         bne @sh
+        sty t                   ; Y = 0
+        sty seen
+        sty lastc               ; (cell 0 is a border wall)
         ldx #raxl
         ldy #vxl
         jsr add2
-        lda #0
-        sta t
-        sta seen
-        sta lastc
 @st:    inc t
         ldx #rxl
         ldy #rdxl
         jsr add2
-        jsr rcell
-        bne @hit
-        lda seen                ; open cell: is a live enemy standing here?
-        bne @st
         jsr rcid
         cmp lastc
-        beq @st
+        beq @st                 ; still in the same cell
         sta lastc
+        jsr rcell
+        bcs @hit
+        lda seen                ; open cell: is a live enemy standing here?
+        bne @st
+        lda lastc
         ldx #NENEMY-1
 @el:    cmp epos,x
         bne @en
@@ -511,34 +561,36 @@ cast:
         inc seen
         lda col
         sta emax,x
-        ldy emin,x
+        cmp #16
+        bne :+
+        stx target
+:       ldy emin,x
         iny
         bne @st
         sta emin,x
         lda t
         sta edist,x
+        bne @st                 ; (t is never 0)
 @en:    dex
         bpl @el
         bmi @st
-@hit:   jsr rcid
-        jsr kind                ; door / exit: kind = Y (0..NDOORS)
-        bpl @tile
+@hit:   bpl @tile               ; door / exit: kind = Y (0..NDOORS)
         ldx #rxl                ; undo the x step: still inside the wall
         ldy #rdxl               ; means a y-facing side -> one shade darker
         jsr sub1
-        jsr rcell
-        cmp #1                  ; C = 1 if still solid
+        jsr rcid
+        jsr rcell               ; C = 1 if still solid
         lda t
         and #$F0
-        adc #$0F                ; shade = (t + side*16) / 16, max 3
+        adc #$0F                ; shade = (t + side*16) / 16, max 2
         ror
         lsr
         lsr
         lsr
-        cmp #3
+        cmp #2
         bcc :+
-        lda #3
-:       ora #4                  ; walls: kind 4..7
+        lda #2
+:       ora #4                  ; walls: kind 4..6
         tay
 @tile:  lda t
         jsr calch
@@ -547,14 +599,6 @@ cast:
         sty colt,x
         inc col
         rts
-
-; kind: A = cell -> Y = 0..NDOORS-1 door, NDOORS exit, N = 0; else N = 1
-kind:   ldy #NDOORS
-@d:     cmp doors,y
-        beq @f
-        dey
-        bpl @d
-@f:     rts
 
 ; calch: A = t -> A = s = 27 - h4, where h4 = wall half-height in half
 ; tiles = 1 + min(24, 224/t), 2..25 (t <= 181 in a 16x16 map). Keeps Y.
@@ -570,41 +614,44 @@ calch:  sta tmp
 @e:     txa
         rts
 
-; phit: copy the player's cell position to the probe, then rcell
-phit:   lda pxh
+; rcell: A = cell id -> C = 1 if solid. Then N = 0: door or exit, Y = its kind
+; (0..NDOORS-1 door, NDOORS exit); N = 1: wall. Clobbers A, X, Y.
+rcell:  ldy #NDOORS
+@d:     cmp doors,y
+        beq @r                  ; C = 1; N = 0
+        dey
+        bpl @d
+        tay
+        and #7
+        tax
+        tya
+        lsr
+        lsr
+        lsr
+        lsr                     ; C = x >= 8
+        bcc :+
+        adc #15
+:       tay                     ; row + 16 * (x >= 8)
+        lda map,y
+@s:     asl
+        dex
+        bpl @s                  ; leaves N = 1
+@r:     rts
+
+; pcell: copy the player's position to the probe, then rcid
+pcell:  lda pxh
         sta rxh
         lda pyh
         sta ryh
-; rcell: map bit at (rxh, ryh) -> Y = byte, X = bit, A/Z = solid
-rcell:  lda rxh
-        asl                     ; C = x >= 8
-        lda ryh
-        ror
-        lsr
-        lsr
-        lsr
-        tay                     ; row + 16 * (x >= 8)
-        lda rxh
-        lsr
-        lsr
-        lsr
-        lsr
-        and #7
-        tax
-        lda map,y
-        and bits,x
-        rts
-
 ; rcid: A = cell id (yyyyxxxx) of (rxh, ryh); keeps X and Y
 rcid:   lda rxh
         lsr
         lsr
         lsr
         lsr
-        sta tmp3
-        lda ryh
-        and #$F0
-        ora tmp3
+        eor ryh
+        and #$0F
+        eor ryh
         rts
 
 ; dirvec: A = angle, Y = shift (1..6) -> vx = cos<<Y, vy = sin<<Y (16-bit)
@@ -631,11 +678,10 @@ sinc:   and #63                 ; quarter-wave sine lookup, 127 = 1.0
         eor #$FF
         adc #0                  ; negate (C = 1)
 :       sta vxl,x
-        ldy #0
-        cmp #$80
-        bcc :+
-        dey
-:       sty vxh,x
+        ora #$7F                ; sign extend
+        bmi :+
+        lda #0
+:       sta vxh,x
         ldy shcnt
 @l:     asl vxl,x
         rol vxh,x
@@ -643,7 +689,7 @@ sinc:   and #63                 ; quarter-wave sine lookup, 127 = 1.0
         bne @l
         rts
 
-; add2 / sub2: 16-bit vector at zp Y added to / subtracted from zp X
+; add2: 16-bit vector at zp Y added to zp X; add1 / sub1: one coordinate
 add2:   jsr add1
         inx
         inx
@@ -657,11 +703,6 @@ add1:   clc
         adc a:1,y
         sta 1,x
         rts
-sub2:   jsr sub1
-        inx
-        inx
-        iny
-        iny
 sub1:   sec
         lda 0,x
         sbc a:0,y
@@ -670,50 +711,6 @@ sub1:   sec
         sbc a:1,y
         sta 1,x
         rts
-
-; try: coord X += 2*v (probe); keep +v if that cell is open, else undo
-try:    jsr add1
-        jsr add1
-        stx xsav
-        sty ysav
-        jsr phit
-        ldx xsav
-        ldy ysav
-        cmp #0
-        beq @one
-        jsr sub1                ; blocked: back out both steps
-@one:   jmp sub1                ; free: keep one step
-
-; use: probe 1/2, 1, 3/2 cells ahead for a door (open it) or the exit (win)
-use:    jsr phit
-        lda ang
-        ldy #4
-        jsr dirvec
-        lda #3
-        sta cnt
-@p:     ldx #rxl
-        ldy #vxl
-        jsr add2
-        jsr rcid
-        jsr kind
-        bmi @plain
-        cpy #NDOORS
-        bne @op
-        lda #2
-        sta state
-        rts
-@op:    lda #$FF
-        sta doors,y
-        jsr rcell
-        lda map,y               ; the door bit is set: clear it
-        eor bits,x
-        sta map,y
-        rts
-@plain: jsr rcell
-        bne @r
-        dec cnt
-        bne @p
-@r:     rts
 
 ; =========================================================================
 .segment "RODATA"
@@ -724,17 +721,16 @@ initdata:
         ENEMY_BYTES
         .byte EHP0, EHP0, EHP0
         .byte 0, PSTART_X, 0, PSTART_Y, 0, HP0, AMMO0
-bits:   .byte $80, $40, $20, $10, $08, $04, $02, $01
-; per column kind: 0..NDOORS-1 door, NDOORS exit, 4..7 wall shade
+; per column kind: 0..NDOORS-1 door, NDOORS exit, 4..6 wall shade
 ktile:  .repeat NDOORS
         .byte T_DOOR
         .endrepeat
-        .byte T_EXIT, T_WALL0, T_WALL1, T_WALL2, T_WALL3
+        .byte T_EXIT, T_WALL0, T_WALL1, T_WALL2
 kpal:   .repeat NDOORS          ; attribute bits for a 2-column pair
         .byte KPAL_DOOR * $11
         .endrepeat
         .byte KPAL_EXIT * $11, KPAL_W0 * $11, KPAL_W1 * $11
-        .byte KPAL_W2 * $11, KPAL_W3 * $11
+        .byte KPAL_W2 * $11
 capb:   .byte T_CAPB, T_FLOOR   ; [half-tile caps, none]
 sprtiles:
         .byte S_EN0, S_EN1, S_EN2, S_EN3, S_EN4, S_EN5

@@ -27,7 +27,7 @@ def main(src, dst):
     left, right, doors, enemies = [], [], [], []
     exitcell = start = None
     for y, r in enumerate(rows):
-        bits = [1 if c in SOLID else 0 for c in r]
+        bits = [1 if c in SOLID and c != "D" else 0 for c in r]  # doors: see rcell
         left.append(int("".join(map(str, bits[:8])), 2))
         right.append(int("".join(map(str, bits[8:])), 2))
         for x, c in enumerate(r):
