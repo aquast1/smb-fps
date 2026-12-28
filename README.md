@@ -17,6 +17,7 @@ music.
 make            # build/smb-doom.nes (RAM edition), build/hangar-breach.nes (art edition)
 make test       # build + tools/verify.py + tools/verify_art.py
 make preview    # render with SMB's real CHR: build/smb_shot_*.png + build/smb_preview.mp4
+make play       # boot your SMB ROM, run the World 1-2 ACE, then play the RAM edition
 flatpak run ca._0ldsk00l.Nestopia build/smb-doom.nes   # or: make run
 ```
 
@@ -74,11 +75,13 @@ Columns are composed in RAM and copied by unrolled code, so every tile can
 differ. The latest PPU write lands at cycle 1,649 of 2,273. `tools/gen_walls.py`
 draws the tiles and tables.
 
-### Running inside SMB (`make video`)
+### Running inside SMB (`make play`, `make video`)
 
 `tas/` plays SMB from power-on into Mikola Lysenko's World 1-2 code execution
-exploit, loads the RAM edition through both controllers and records it. The result
-is also a normal FCEUX movie, `build/tas/hangar-breach.fm2`. See `tas/VIDEO.md`.
+exploit, loads the RAM edition through both controllers and either hands you
+controller 1 (`make play`, needs SDL2 and a C compiler) or records a scripted
+run (`make video`, which also writes the FCEUX movie
+`build/tas/hangar-breach.fm2`). See `tas/VIDEO.md`.
 
 ## Controls (controller 1)
 

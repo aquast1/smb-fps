@@ -95,6 +95,8 @@ def play(rows,onframe=None,stop=None,live=None):
 if __name__=='__main__':
     typed=type_in(loader,0x80); data=[(pay[k],pay[k+1]) for k in range(0,1280,2)]
     rows=PREFIX+typed+data; start=len(rows)
+    open(T+'/ace.bin','wb').write(bytes(b for r in rows for b in r))
+    if '--ace' in sys.argv: sys.exit(0)
     print('exploit at %d, loader typed in %d frames, game sent in %d, starts at frame %d'%(HANDOFF,len(typed),len(data),start))
     got=[]; bot=Bot(); done=[None]
     def of(fr,cur):

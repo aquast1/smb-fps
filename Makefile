@@ -67,20 +67,34 @@ run: all
 run-art: all
 	flatpak run ca._0ldsk00l.Nestopia $(B)/hangar-breach.nes
 
-# The X video: SMB, the exploit, then the RAM edition. See tas/VIDEO.md
+# The X video and playable ACE launcher: SMB, the exploit, then the RAM edition. See tas/VIDEO.md
 FFMPEG ?= ffmpeg
 VIDEO ?= $(B)/$(shell date +%F)_smb-edition_$(shell git rev-parse --short HEAD).mp4
-video: export SMB_ROM := $(SMB_ROM)
-video: all
+
+$(B)/tas/mario-3416.fm2: tas/setup.py tools/gen_chr.py
 	$(PY) tas/setup.py
-	$(CC) -O2 -shared -fPIC -o $(B)/tas/libnes.so tas/nes.c -lm
-	$(CC) -O2 -shared -fPIC -I $(B)/tas -o $(B)/tas/liboverlay.so tas/overlay.c
+
+$(B)/tas/libnes.so: tas/nes.c $(B)/tas/mario-3416.fm2
+	$(CC) -O2 -shared -fPIC -o $@ tas/nes.c -lm
+
+$(B)/tas/loader.bin: tas/loader.s ld/loader.cfg $(B)/tas/mario-3416.fm2
 	$(CA65) -o $(B)/tas/loader.o tas/loader.s
-	$(LD65) -C ld/loader.cfg -o $(B)/tas/loader.bin $(B)/tas/loader.o
+	$(LD65) -C ld/loader.cfg -o $@ $(B)/tas/loader.o
+
+$(B)/tas/ace.bin: $(B)/doom_ram.bin $(B)/tas/loader.bin $(B)/tas/libnes.so $(B)/tas/mario-3416.fm2 tas/run.py
+	$(PY) tas/run.py --ace
+
+play: $(B)/tas/ace.bin
+	$(PY) tas/play.py "$(SMB_ROM)"
+
+video: export SMB_ROM := $(SMB_ROM)
+video: all $(B)/tas/libnes.so $(B)/tas/loader.bin $(B)/tas/mario-3416.fm2
+	$(PY) tas/setup.py
+	$(CC) -O2 -shared -fPIC -I $(B)/tas -o $(B)/tas/liboverlay.so tas/overlay.c
 	$(PY) tas/run.py
 	$(PY) tas/video.py $(FFMPEG) $(VIDEO)
 
 clean:
 	rm -rf $(B)
 
-.PHONY: all test preview video run run-art clean
+.PHONY: all test preview play video run run-art clean
