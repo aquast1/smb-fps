@@ -67,7 +67,20 @@ run: all
 run-art: all
 	flatpak run ca._0ldsk00l.Nestopia $(B)/hangar-breach.nes
 
+# The X video: SMB, the exploit, then the RAM edition. See tas/VIDEO.md
+FFMPEG ?= ffmpeg
+VIDEO ?= $(B)/$(shell date +%F)_smb-edition_$(shell git rev-parse --short HEAD).mp4
+video: export SMB_ROM := $(SMB_ROM)
+video: all
+	$(PY) tas/setup.py
+	$(CC) -O2 -shared -fPIC -o $(B)/tas/libnes.so tas/nes.c -lm
+	$(CC) -O2 -shared -fPIC -I $(B)/tas -o $(B)/tas/liboverlay.so tas/overlay.c
+	$(CA65) -o $(B)/tas/stage2.o tas/stage2.s
+	$(LD65) -C ld/stage2.cfg -o $(B)/tas/stage2.bin $(B)/tas/stage2.o
+	$(PY) tas/run.py
+	$(PY) tas/video.py $(FFMPEG) $(VIDEO)
+
 clean:
 	rm -rf $(B)
 
-.PHONY: all test preview run run-art clean
+.PHONY: all test preview video run run-art clean

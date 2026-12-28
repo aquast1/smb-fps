@@ -74,6 +74,11 @@ Columns are composed in RAM and copied by unrolled code, so every tile can
 differ. The latest PPU write lands at cycle 1,649 of 2,273. `tools/gen_walls.py`
 draws the tiles and tables.
 
+### Running inside SMB (`make video`)
+
+`tas/` plays an existing SMB run up to its code execution exploit, loads the RAM
+edition through both controllers and records it. See `tas/VIDEO.md`.
+
 ## Controls (controller 1)
 
 | Button | Action |
