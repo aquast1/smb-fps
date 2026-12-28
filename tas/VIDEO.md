@@ -16,6 +16,11 @@
 | Speed-ups | made in the video, never in the emulator |
 | Sound | the emulator's own, sped up with the picture; no added music |
 
+`make video-p2` renders `build/<date>_smb-edition-p2_<commit>.mp4` in the same
+format, with `p2_stream.bin` as the game and the pictures streamed over controller
+port 2. The P2 controller stays mostly dark during play: it shows the last byte
+of each frame, not the whole stream.
+
 ## How the run works
 
 1. **Exploit, 3,450 frames.** Mikola Lysenko's World 1-2 run

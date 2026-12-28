@@ -109,7 +109,16 @@ video: all $(B)/tas/libnes.so $(B)/tas/loader.bin $(B)/tas/mario-3416.fm2
 	$(PY) tas/run.py
 	$(PY) tas/video.py $(FFMPEG) $(VIDEO)
 
+# Same video, with the P2 Graphics Upgrade as the game
+VIDEO_P2 ?= $(B)/$(shell date +%F)_smb-edition-p2_$(shell git rev-parse --short HEAD).mp4
+
+video-p2: export SMB_ROM := $(SMB_ROM)
+video-p2: all $(B)/tas/libnes.so $(B)/tas/loader.bin $(B)/tas/mario-3416.fm2
+	$(PY) tas/setup.py
+	$(CC) -O2 -shared -fPIC -I $(B)/tas -o $(B)/tas/liboverlay.so tas/overlay.c
+	$(PY) tas/video.py --p2 $(FFMPEG) $(VIDEO_P2)
+
 clean:
 	rm -rf $(B)
 
-.PHONY: all test preview play play-p2 video run run-art clean
+.PHONY: all test preview play play-p2 video video-p2 run run-art clean

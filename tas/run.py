@@ -76,8 +76,9 @@ class Bot:
         elif d<=-2: b|=2
         if abs(d)<=9: b|=8
         return b
-def play(rows,onframe=None,stop=None,live=None):
-    """Run from power-on with one row per frame. live() supplies rows past the end."""
+def play(rows,onframe=None,stop=None,live=None,port2=None):
+    """Run from power-on with one row per frame. live() supplies rows past the end,
+    or port2() supplies both pads at every latch past the end."""
     boot(); fr=0; cur=(0,0)
     while True:
         e=L.nes_run()
@@ -85,11 +86,12 @@ def play(rows,onframe=None,stop=None,live=None):
         if e==1:
             if fr+1<len(rows): cur=rows[fr+1]
             elif live: cur=(live(),0)
+            elif port2: cur=port2()
             else: cur=(0,0)
             L.nes_latch(*cur)
         else:
             fr+=1
-            if live and fr>=len(rows): rows.append(cur)
+            if (live or port2) and fr>=len(rows): rows.append(cur)
             if onframe: onframe(fr,rows[fr] if fr<len(rows) else (0,0))
             if stop and stop(fr): return fr
 if __name__=='__main__':
