@@ -14,10 +14,11 @@ music.
 ## Build, test, play
 
 ```sh
-make            # build/smb-doom.nes (RAM edition), build/hangar-breach.nes (art edition)
-make test       # build + tools/verify.py + tools/verify_art.py
+make            # build/smb-doom.nes (RAM edition), build/hangar-breach.nes (art edition), build/p2_stream.bin
+make test       # build + tools/verify.py + tools/verify_art.py + tools/verify_p2.py
 make preview    # render with SMB's real CHR: build/smb_shot_*.png + build/smb_preview.mp4
-make play       # boot your SMB ROM, run the World 1-2 ACE, then play the RAM edition
+make play       # boot your SMB ROM, run the World 1-2 ACE, then play the standalone RAM edition (press G for P2 upgrade)
+make play-p2    # same SMB World 1-2 ACE, with the optional P2 Graphics Upgrade enabled (15-60 fps, tear-free)
 flatpak run ca._0ldsk00l.Nestopia build/smb-doom.nes   # or: make run
 ```
 
@@ -75,13 +76,20 @@ Columns are composed in RAM and copied by unrolled code, so every tile can
 differ. The latest PPU write lands at cycle 1,649 of 2,273. `tools/gen_walls.py`
 draws the tiles and tables.
 
-### Running inside SMB (`make play`, `make video`)
+### Running inside SMB (`make play`, `make play-p2`, `make video`)
 
 `tas/` plays SMB from power-on into Mikola Lysenko's World 1-2 code execution
-exploit, loads the RAM edition through both controllers and either hands you
-controller 1 (`make play`, needs SDL2 and a C compiler) or records a scripted
-run (`make video`, which also writes the FCEUX movie
-`build/tas/hangar-breach.fm2`). See `tas/VIDEO.md`.
+exploit, loads a 1,280-byte RAM payload through both controllers and either:
+
+- hands you controller 1 in standalone 6502 mode (`make play`, needs SDL2 and a
+  C compiler; press `G` in-game to toggle the P2 Graphics Upgrade),
+- boots the optional **P2 Graphics & Feature Upgrade** (`make play-p2`,
+  `src/p2_stream.s` + `tas/p2_host.py`), which streams double-buffered 15-60 fps
+  upgraded SMB-CHR visuals, animated sprites, and 4-channel APU SFX over
+  Controller Port 2 (`$4017`) using a framed, multiplayer-ready packet protocol
+  (see `docs/p2-protocol.md`), or
+- records a scripted run (`make video`, which also writes the FCEUX movie
+  `build/tas/hangar-breach.fm2`). See `tas/VIDEO.md`.
 
 ## Controls (controller 1)
 

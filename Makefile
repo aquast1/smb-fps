@@ -9,7 +9,7 @@ MAXRAM := 1280
 # Your own Super Mario Bros. (World, NROM) ROM, used read-only by `make preview`
 SMB_ROM ?= $(HOME)/.local/share/smb-doom/smb.nes
 
-all: $(B)/smb-doom.nes $(B)/hangar-breach.nes
+all: $(B)/smb-doom.nes $(B)/hangar-breach.nes $(B)/p2_stream.bin
 
 $(B)/map.inc: src/hangar.map tools/gen_map.py
 	@mkdir -p $(B)
@@ -52,9 +52,21 @@ $(B)/art_cart.o: src/art_cart.s $(B)/art.chr
 $(B)/hangar-breach.nes: $(B)/art_game.o $(B)/art_cart.o ld/art.cfg
 	$(LD65) -C ld/art.cfg -m $(B)/art.map -Ln $(B)/art.lbl -o $@ $(B)/art_game.o $(B)/art_cart.o
 
+# Optional P2 streaming graphics-upgrade kernel (<= 1,280 bytes, same ACE boot)
+$(B)/p2_stream.o: src/p2_stream.s src/tiles.inc
+	@mkdir -p $(B)
+	$(CA65) -g -I src -I $(B) -l $(B)/p2_stream.lst -o $@ src/p2_stream.s
+
+$(B)/p2_stream.bin: $(B)/p2_stream.o ld/p2_stream.cfg
+	$(LD65) -C ld/p2_stream.cfg -m $(B)/p2_stream.map -Ln $(B)/p2_stream.lbl -o $@ $<
+	@size=$$(stat -c %s $@); \
+	if [ $$size -gt $(MAXRAM) ]; then echo "ERROR: $@ is $$size bytes (> $(MAXRAM))"; rm -f $@; exit 1; fi; \
+	echo "p2_stream.bin: $$size / $(MAXRAM) bytes ($$(( $(MAXRAM) - $$size )) free)"
+
 test: all
 	$(PY) tools/verify.py
 	$(PY) tools/verify_art.py
+	$(PY) tools/verify_p2.py
 
 # Render the payload with SMB's real CHR-ROM: build/smb_shot_*.png and
 # build/smb_preview.mp4 (nothing from the ROM is written outside build/)
@@ -84,8 +96,11 @@ $(B)/tas/loader.bin: tas/loader.s ld/loader.cfg $(B)/tas/mario-3416.fm2
 $(B)/tas/ace.bin: $(B)/doom_ram.bin $(B)/tas/loader.bin $(B)/tas/libnes.so $(B)/tas/mario-3416.fm2 tas/run.py
 	$(PY) tas/run.py --ace
 
-play: $(B)/tas/ace.bin
+play: $(B)/tas/ace.bin $(B)/p2_stream.bin
 	$(PY) tas/play.py "$(SMB_ROM)"
+
+play-p2: $(B)/tas/ace.bin $(B)/p2_stream.bin
+	$(PY) tas/play.py --p2 "$(SMB_ROM)"
 
 video: export SMB_ROM := $(SMB_ROM)
 video: all $(B)/tas/libnes.so $(B)/tas/loader.bin $(B)/tas/mario-3416.fm2
@@ -97,4 +112,4 @@ video: all $(B)/tas/libnes.so $(B)/tas/loader.bin $(B)/tas/mario-3416.fm2
 clean:
 	rm -rf $(B)
 
-.PHONY: all test preview play video run run-art clean
+.PHONY: all test preview play play-p2 video run run-art clean
