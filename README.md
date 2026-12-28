@@ -279,3 +279,8 @@ palette.
      attacking from the next cell; dead ones doing neither
    - the exit switch giving `WIN`, A restarting a fresh level
    - HP 0 giving `DEAD`
+
+## License
+
+[MIT](LICENSE). Borrowed code is credited in [THIRD-PARTY.md](THIRD-PARTY.md).
+Super Mario Bros. is Nintendo's; no ROM data is included.
